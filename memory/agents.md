@@ -5,7 +5,7 @@
 - GitHub 仓库：OyamaMeek/HzieeVPN-easyconnect，仓库 ID 1464974211。
 - 项目包含从 ZJU-Connect 克隆的 Go 客户端源码、学校密码登录配置及验证码网页；镜像由本仓库 GitHub Actions 编译并发布至 GHCR。
 - 当前试部署目标：Termius 中的 Shanghai-Aliyun，Debian 13 amd64；此前部署保留在 HK-AK（用户所说的 hi-Al）。真实地址仅保留在用户本地连接配置中。
-- Shanghai-Aliyun 通过 `/opt/hziee-vpn/compose.yaml` 运行 `atrust-sha-eb6bedbd80aca7cb7cbf6f98134a3973c5f7d01d`（摘要 `sha256:6c09bcc20bb59a9ff1b0df000b69c6cd269d5e0299990abec646dc164c9e79c8`）。容器名 `hziee-vpn-atrust-1`，数据卷 `/opt/hziee-vpn/data:/root`，SOCKS5 `1080`、HTTP `8888` 和登录页 `58081` 均绑定 `127.0.0.1`。登录页须通过 SSH 转发访问。回退配置为 `/opt/hziee-vpn/compose.yaml.pre-eb6bedb`。
+- Shanghai-Aliyun 通过 `/opt/hziee-vpn/compose.yaml` 运行 `atrust-sha-eb6bedbd80aca7cb7cbf6f98134a3973c5f7d01d`（摘要 `sha256:6c09bcc20bb59a9ff1b0df000b69c6cd269d5e0299990abec646dc164c9e79c8`）。容器名 `hziee-vpn-atrust-1`，数据卷 `/opt/hziee-vpn/data:/root`。用户已确认登录页 `58081/TCP` 绑定 `0.0.0.0`，允许从公网访问。SOCKS5 `1080` 和 HTTP `8888` 绑定 `127.0.0.1`。本轮切换前的配置备份为 `/opt/hziee-vpn/compose.yaml.pre-public-20261130134437`。
 - 用户明确要求代理点选验证码；最终在出图约 24 秒后提交，官方模块返回 code=0、Succeeded。原二维码包装入口已恢复，远程两份与本机两份临时凭据均已删除，一次性运行模块已清理；保留当前在线进程及会话，没有重启。原 TOML 与客户端数据保留。用户已批准 Termius 截图检查，窗口可通过系统 Window 菜单 Zoom 恢复显示。
 - 远程操作：用户指定 Termius，通过 cua_repl 操作现有终端；Termalin 因账户限制不可用。
 - 登录：学校入口 https://vpn.hziee.edu.cn 使用 aTrust；现有服务器通过钉钉扫码登录，用户已确认另有门户直接密码账号。

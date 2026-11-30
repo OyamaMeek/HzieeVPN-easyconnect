@@ -731,3 +731,20 @@
 - **Git 提交**：部署源为 `eb6bedb feat: keep aTrust login web alive after login and add container restart`。部署记录已通过 `caceff4 docs: record Shanghai aTrust deployment` 推送至 `origin/master`。
 
 ---
+
+## [2026-11-30 21:45] 恢复上海 aTrust 登录页的公网访问
+
+- **需求/问题描述**：
+  > 允许 `0.0.0.0/0` 访问上海 aTrust 登录页。
+
+- **实际实现的功能与改动**：
+  - 按用户确认，将 `58081/TCP` 发布至 `0.0.0.0`，SOCKS5 `1080` 和 HTTP `8888` 继续发布至 `127.0.0.1`。复用 `eb6bedb` 镜像和原数据卷，保留变更前的 Compose 备份。
+  - Compose 校验及容器启动通过。从公网访问登录页取得 HTTP `200`，状态接口返回 `logout`。已有公网访问规则生效，无需修改阿里云安全组。
+
+- **涉及文件**：
+  - 服务器 `/opt/hziee-vpn/compose.yaml`、`/opt/hziee-vpn/compose.yaml.pre-public-20261130134437`
+  - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：部署记录待提交。
+
+---
