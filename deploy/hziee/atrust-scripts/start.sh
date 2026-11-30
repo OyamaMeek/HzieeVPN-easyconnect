@@ -4,13 +4,23 @@ xvfb_pid=""
 keepalive_pid=""
 sangfor_pid=""
 
-cleanup() {
+stop_children() {
 	for pid in "$sangfor_pid" "$keepalive_pid" "$xvfb_pid"; do
 		if [ -n "$pid" ]; then
 			kill "$pid" 2>/dev/null || true
 		fi
 	done
+}
+
+cleanup() {
+	stop_children
 	exit 0
+}
+
+restart_container() {
+	echo '[aTrust Container] Restart requested; exiting to restart container' >&2
+	stop_children
+	exit 75
 }
 
 detect_bridge_gateway() {
@@ -137,7 +147,9 @@ main() {
 	eval "$(detect-iptables.sh)"
 	eval "$(detect-route.sh)"
 	eval "$(vpn-config.sh)"
+	export ATRUST_START_PID="$$"
 	trap cleanup INT TERM
+	trap restart_container USR1
 
 	for f in /tmp/* /tmp/.*; do
 		[ "/tmp/." = "$f" ] || [ "/tmp/.." = "$f" ] || [ "/tmp/.X11-unix" = "$f" ] && continue

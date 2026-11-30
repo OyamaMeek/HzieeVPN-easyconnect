@@ -9,8 +9,9 @@ body{font:15px/1.5 system-ui,-apple-system,sans-serif;background:#f4f6f9;color:#
 main{max-width:480px;margin:3vh auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
 h1{font-size:20px;margin:0}
-.badge{font-size:12px;padding:4px 10px;border-radius:999px;background:#eef2f7;color:#334155;font-weight:600}
+.badge{font-size:12px;padding:4px 10px;border-radius:999px;background:#eef2f7;color:#334155;font-weight:600;white-space:nowrap}
 .badge.online{background:#dcfce7;color:#166534}
+.badge.restarting{background:#fef3c7;color:#92400e}
 .tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:18px;background:#f1f5f9;padding:4px;border-radius:10px}
 .tabs button{border:0;background:transparent;color:#475569;padding:9px 12px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
 .tabs button.active{background:#fff;color:#0f172a;box-shadow:0 1px 4px rgba(0,0,0,.08)}
@@ -27,9 +28,13 @@ h1{font-size:20px;margin:0}
 .actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
 button.primary{font:inherit;padding:9px 16px;border:0;border-radius:8px;background:#1769d2;color:#fff;cursor:pointer;font-weight:600}
 button.secondary{font:inherit;padding:9px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1f2328;cursor:pointer}
+button.danger{font:inherit;padding:8px 14px;border:1px solid #fca5a5;border-radius:8px;background:#fff;color:#b91c1c;cursor:pointer;font-weight:600;white-space:nowrap}
+button.danger:hover:not(:disabled){background:#fef2f2}
+button.danger-solid{font:inherit;padding:9px 16px;border:0;border-radius:8px;background:#dc2626;color:#fff;cursor:pointer;font-weight:600}
 button:disabled{opacity:.5;cursor:not-allowed}
 .status{margin:12px 0;padding:10px 12px;border-radius:8px;background:#f8fafc;color:#334155;font-size:14px;min-height:42px}
 .status.ok{background:#dcfce7;color:#166534}
+.status.warn{background:#fef3c7;color:#92400e}
 .status.err{background:#fee2e2;color:#991b1b}
 .proxy-card{margin:0 0 18px;padding:14px 16px;border-radius:12px;background:#f0fdf4;border:1px solid #86efac;color:#14532d}
 .proxy-title{font-size:15px;font-weight:700;margin-bottom:10px;color:#166534}
@@ -38,7 +43,14 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .proxy-label{display:block;font-size:12px;color:#475569;margin-bottom:2px}
 .proxy-value{display:inline-block;font:600 15px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#0f172a;user-select:all}
 .proxy-meta{font-size:13px;font-weight:600;color:#166534}
+.restart-section{margin-top:20px;padding-top:16px;border-top:1px solid #e2e8f0}
+.restart-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.restart-desc{font-size:13px;color:#475569}
+.restart-desc strong{display:block;font-size:14px;color:#0f172a;margin-bottom:2px}
+.restart-confirm{margin-top:12px;padding:12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;font-size:13px}
+.restart-confirm p{margin:0}
 small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:center}
+@media (max-width: 420px){.restart-head{flex-direction:column;align-items:stretch}}
 </style>
 <main>
 <header>
@@ -91,7 +103,7 @@ small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:cent
       <img id="captchaImg" alt="官方密码登录图形验证码">
     </div>
   </div>
-  <div id="pwdStatus" class="status" role="status">点击“获取验证码”从服务器官方客户端加载图形验证码，再依次点选提交。</div>
+  <div id="pwdStatus" class="status" role="status">点击“获取 / 刷新验证码”从服务器官方客户端加载图形验证码，再依次点选提交。</div>
   <div class="actions">
     <button id="loadCaptcha" type="button" class="secondary">获取 / 刷新验证码</button>
     <button id="undoPoint" type="button" class="secondary" disabled>撤销一点</button>
@@ -109,7 +121,25 @@ small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:cent
   </div>
 </section>
 
-<small>所有认证与 VPN 隧道均在服务器官方 aTrust 客户端完成。验证完成或超时后，登录网页服务将自动关闭。</small>
+<section class="restart-section" aria-label="容器重启与重新登录">
+  <div class="restart-head">
+    <div class="restart-desc">
+      <strong>重启容器重新登录</strong>
+      <span>登录成功后此网页保持运行；会话失效或需切换账号时可重启容器重新登录。</span>
+    </div>
+    <button id="restartContainer" type="button" class="danger">重启容器重新登录</button>
+  </div>
+  <div id="restartConfirm" class="restart-confirm" hidden>
+    <p>确认重启容器并重新登录？重启期间当前 VPN 连接与代理将短暂中断，容器恢复后页面会自动就绪。</p>
+    <div class="actions">
+      <button id="confirmRestart" type="button" class="danger-solid">确认重启容器</button>
+      <button id="cancelRestart" type="button" class="secondary">取消</button>
+    </div>
+  </div>
+  <div id="restartStatus" class="status" role="status" hidden></div>
+</section>
+
+<small>所有认证与 VPN 隧道均在服务器官方 aTrust 客户端完成。登录成功后网页服务保持运行，可随时查看 SOCKS5 端口或重启容器重新登录。</small>
 </main>
 <script>
 const badge = document.getElementById('clientBadge');
@@ -135,18 +165,40 @@ const submitPwdBtn = document.getElementById('submitPassword');
 const qrImg = document.getElementById('qr');
 const qrStatus = document.getElementById('qrStatus');
 const refreshQrBtn = document.getElementById('refreshQr');
+const restartBtn = document.getElementById('restartContainer');
+const restartConfirm = document.getElementById('restartConfirm');
+const confirmRestartBtn = document.getElementById('confirmRestart');
+const cancelRestartBtn = document.getElementById('cancelRestart');
+const restartStatus = document.getElementById('restartStatus');
 
 let mode = 'password';
 let pending = false;
-let serviceClosed = false;
-let timer = null;
+let connected = false;
+let waitingForRestart = false;
+let restartConfirmOpen = false;
+let currentInstanceId = null;
+let restartFromInstanceId = null;
+let restartStartedAt = 0;
+let sawRestartDisconnect = false;
+let lastNetworkError = false;
+let pollTimer = null;
+let pollInFlight = false;
 let captcha = null;
 let points = [];
 const DEFAULT_PWD_HINT = '点击“获取 / 刷新验证码”从服务器官方客户端加载图形验证码，再依次点选提交。';
 
+function isConnectedStatus(status) {
+  return status === 'online' || status === 'login';
+}
+
 function setBadge(status) {
+  if (waitingForRestart || status === 'restarting') {
+    badge.textContent = '容器重启中';
+    badge.className = 'badge restarting';
+    return;
+  }
   badge.textContent = '客户端：' + (status || '未知');
-  badge.className = 'badge' + (['online', 'login'].includes(status) ? ' online' : '');
+  badge.className = 'badge' + (isConnectedStatus(status) ? ' online' : '');
 }
 
 function setBox(element, text, kind = '') {
@@ -175,34 +227,14 @@ function showSocksInfo(socks5) {
 function formatConnectedMessage(prefix, socks5) {
   if (socks5 && Number.isInteger(socks5.port)) {
     const host = typeof socks5.host === 'string' && socks5.host ? socks5.host : '127.0.0.1';
-    return prefix + '，SOCKS5 开放端口：' + host + ':' + socks5.port + '（无账号密码，仅允许本地连接），登录网页服务已自动关闭。';
+    return prefix + '，SOCKS5 开放端口：' + host + ':' + socks5.port + '（无账号密码，仅允许本地连接）。登录网页服务保持运行，如需重新登录可点击下方“重启容器重新登录”。';
   }
-  return prefix + '，登录网页服务已自动关闭。';
-}
-
-function markServiceClosed(message, kind = 'ok', socks5 = null) {
-  serviceClosed = true;
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
-  captcha = null;
-  points = [];
-  hideCaptchaStage();
-  qrImg.hidden = true;
-  loadCaptchaBtn.disabled = true;
-  undoBtn.disabled = true;
-  clearBtn.disabled = true;
-  submitPwdBtn.disabled = true;
-  refreshQrBtn.disabled = true;
-  showSocksInfo(socks5);
-  setBox(pwdStatus, message, kind);
-  setBox(qrStatus, message, kind);
+  return prefix + '。登录网页服务保持运行，如需重新登录可点击下方“重启容器重新登录”。';
 }
 
 function renderMarkers() {
   for (const node of captchaStage.querySelectorAll('.marker')) node.remove();
-  if (!captcha || serviceClosed) {
+  if (!captcha || connected || waitingForRestart) {
     undoBtn.disabled = true;
     clearBtn.disabled = true;
     submitPwdBtn.disabled = true;
@@ -221,6 +253,102 @@ function renderMarkers() {
   submitPwdBtn.disabled = pending || points.length === 0;
 }
 
+function syncControls() {
+  loadCaptchaBtn.disabled = pending || connected || waitingForRestart;
+  refreshQrBtn.disabled = pending || connected || waitingForRestart;
+  restartBtn.disabled = waitingForRestart;
+  confirmRestartBtn.disabled = waitingForRestart;
+  cancelRestartBtn.disabled = waitingForRestart;
+  restartConfirm.hidden = !restartConfirmOpen || waitingForRestart;
+  renderMarkers();
+}
+
+function applyConnectedState(status, socks5, prefix = null) {
+  connected = true;
+  captcha = null;
+  points = [];
+  hideCaptchaStage();
+  qrImg.hidden = true;
+  setBadge(status);
+  showSocksInfo(socks5);
+  const message = formatConnectedMessage(prefix || ('aTrust 客户端状态：' + status + '，已连接'), socks5);
+  setBox(pwdStatus, message, 'ok');
+  setBox(qrStatus, message, 'ok');
+  syncControls();
+}
+
+function applyLoggedOutState(data, recoveredFromRestart = false) {
+  const wasConnected = connected;
+  connected = false;
+  showSocksInfo(null);
+  setBadge(data.status);
+  if (recoveredFromRestart) {
+    setBox(restartStatus, '容器已重启完成，当前客户端状态：' + (data.status || 'logout') + '，请重新登录。', 'ok');
+    restartStatus.hidden = false;
+    setBox(pwdStatus, DEFAULT_PWD_HINT);
+  } else if (wasConnected) {
+    setBox(pwdStatus, '客户端当前状态为 ' + (data.status || 'logout') + '，请重新登录。');
+  }
+  if (mode === 'dingtalk') {
+    qrImg.hidden = !data.image;
+    if (data.image) {
+      qrImg.src = data.image;
+      setBox(qrStatus, '这是服务器官方 aTrust 客户端当前二维码，请使用钉钉扫码确认。');
+    } else {
+      setBox(qrStatus, '官方客户端尚未显示二维码，请点击“刷新客户端二维码”。');
+    }
+  } else if (lastNetworkError || (!recoveredFromRestart && wasConnected)) {
+    setBox(pwdStatus, wasConnected ? ('客户端当前状态为 ' + (data.status || 'logout') + '，请重新登录。') : DEFAULT_PWD_HINT);
+  }
+  syncControls();
+}
+
+function enterRestartingState(fromInstanceId, message) {
+  waitingForRestart = true;
+  restartConfirmOpen = false;
+  connected = false;
+  captcha = null;
+  points = [];
+  passwordInput.value = '';
+  hideCaptchaStage();
+  qrImg.hidden = true;
+  showSocksInfo(null);
+  restartFromInstanceId = fromInstanceId || currentInstanceId;
+  restartStartedAt = Date.now();
+  sawRestartDisconnect = false;
+  setBadge('restarting');
+  setBox(restartStatus, message || '容器正在重启，正在等待登录服务恢复…', 'warn');
+  restartStatus.hidden = false;
+  setBox(pwdStatus, '容器正在重启，恢复后可重新登录…', 'warn');
+  setBox(qrStatus, '容器正在重启，恢复后可重新登录…', 'warn');
+  syncControls();
+  scheduleNextPoll(1500);
+}
+
+function scheduleNextPoll(delayMs = waitingForRestart ? 1500 : 3000) {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    pollStatus();
+  }, delayMs);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
+  if (typeof AbortController !== 'function') {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function setMode(nextMode) {
   mode = nextMode;
   const isPwd = mode === 'password';
@@ -230,58 +358,97 @@ function setMode(nextMode) {
   tabDingTalk.setAttribute('aria-selected', String(!isPwd));
   panelPassword.hidden = !isPwd;
   panelDingTalk.hidden = isPwd;
-  if (!serviceClosed) pollStatus();
+  if (!waitingForRestart) pollStatus();
 }
 
 async function pollStatus() {
-  if (pending || serviceClosed) return;
+  if (pollInFlight) return;
+  if (pending && !waitingForRestart) {
+    scheduleNextPoll(3000);
+    return;
+  }
+  pollInFlight = true;
   try {
-    const response = await fetch('/status?mode=' + mode);
+    const response = await fetchWithTimeout('/status?mode=' + mode, {}, 4500);
     const data = await response.json();
-    if (response.status === 503) {
-      markServiceClosed(data.error || '登录网页服务已自动关闭。如需重新登录，请重启容器。', 'err');
-      return;
-    }
     if (!response.ok) throw new Error(data.error || '读取状态失败');
-    setBadge(data.status);
-    if (['online', 'login'].includes(data.status) || data.closing) {
-      markServiceClosed(formatConnectedMessage('aTrust 客户端状态：' + data.status + '，已连接', data.socks5), 'ok', data.socks5);
+    if (data.restarting) {
+      if (!waitingForRestart) {
+        enterRestartingState(data.instanceId, '容器正在重启，正在等待登录服务恢复…');
+      } else {
+        const elapsed = Math.floor((Date.now() - restartStartedAt) / 1000);
+        setBox(restartStatus, '容器正在重启，等待登录服务恢复…（已等待 ' + elapsed + ' 秒）', 'warn');
+        restartStatus.hidden = false;
+      }
       return;
     }
-    if (mode === 'dingtalk') {
-      qrImg.hidden = !data.image;
-      if (data.image) {
-        qrImg.src = data.image;
-        setBox(qrStatus, '这是服务器官方 aTrust 客户端当前二维码，请使用钉钉扫码确认。');
-      } else {
-        setBox(qrStatus, '官方客户端尚未显示二维码，请点击“刷新客户端二维码”。');
+    if (waitingForRestart) {
+      const instanceChanged = Boolean(restartFromInstanceId && data.instanceId && data.instanceId !== restartFromInstanceId);
+      const fallbackRecovered = !restartFromInstanceId && (sawRestartDisconnect || (Date.now() - restartStartedAt) > 1500);
+      if (!instanceChanged && !fallbackRecovered) {
+        const elapsed = Math.floor((Date.now() - restartStartedAt) / 1000);
+        setBox(restartStatus, '容器正在重启，等待登录服务恢复…（已等待 ' + elapsed + ' 秒）', 'warn');
+        restartStatus.hidden = false;
+        return;
       }
-    } else if (pwdStatus.classList.contains('err')) {
-      setBox(pwdStatus, DEFAULT_PWD_HINT);
+      waitingForRestart = false;
+      restartFromInstanceId = null;
+      sawRestartDisconnect = false;
+      lastNetworkError = false;
+      currentInstanceId = data.instanceId || null;
+      if (isConnectedStatus(data.status)) {
+        applyConnectedState(data.status, data.socks5);
+        setBox(restartStatus, '容器已重启完成。', 'ok');
+        restartStatus.hidden = false;
+      } else {
+        applyLoggedOutState(data, true);
+      }
+      return;
     }
+    if (data.instanceId) currentInstanceId = data.instanceId;
+    if (isConnectedStatus(data.status)) {
+      lastNetworkError = false;
+      applyConnectedState(data.status, data.socks5);
+      return;
+    }
+    applyLoggedOutState(data, false);
+    lastNetworkError = false;
   } catch (error) {
-    if (!serviceClosed) {
-      setBox(mode === 'password' ? pwdStatus : qrStatus, '无法连接登录服务（可能已完成验证或超时自动关闭；如需重新登录，请重启容器）。', 'err');
+    if (waitingForRestart) {
+      sawRestartDisconnect = true;
+      const elapsed = Math.floor((Date.now() - restartStartedAt) / 1000);
+      if (elapsed >= 90) {
+        setBox(restartStatus, '容器重启等待已超过 ' + elapsed + ' 秒，仍在自动重试连接；如宿主机未配置自动重启策略，请检查容器状态。', 'err');
+      } else {
+        setBox(restartStatus, '容器正在重启，等待登录服务恢复…（已等待 ' + elapsed + ' 秒）', 'warn');
+      }
+      restartStatus.hidden = false;
+    } else {
+      lastNetworkError = true;
+      setBox(mode === 'password' ? pwdStatus : qrStatus, '暂时无法连接登录服务，正在自动重试…', 'err');
     }
+  } finally {
+    pollInFlight = false;
+    scheduleNextPoll(waitingForRestart ? 1500 : 3000);
   }
 }
 
 async function fetchCaptcha() {
-  if (pending || serviceClosed) return;
+  if (pending || connected || waitingForRestart) return;
   pending = true;
-  loadCaptchaBtn.disabled = true;
-  renderMarkers();
+  syncControls();
   setBox(pwdStatus, '正在从服务器官方客户端获取验证码…');
   try {
     const response = await fetch('/password/captcha', { method: 'POST' });
     const data = await response.json();
-    if (response.status === 503) {
-      markServiceClosed(data.error || '登录网页服务已自动关闭。如需重新登录，请重启容器。', 'err');
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
       return;
     }
+    if (data.instanceId) currentInstanceId = data.instanceId;
     if (data.status) setBadge(data.status);
-    if (data.closing || ['online', 'login'].includes(data.status)) {
-      markServiceClosed(formatConnectedMessage('aTrust 客户端状态：' + data.status + '，已连接', data.socks5), 'ok', data.socks5);
+    if (isConnectedStatus(data.status)) {
+      applyConnectedState(data.status, data.socks5);
       return;
     }
     if (!response.ok) throw new Error(data.error || '获取验证码失败');
@@ -297,13 +464,12 @@ async function fetchCaptcha() {
     setBox(pwdStatus, error.message, 'err');
   } finally {
     pending = false;
-    loadCaptchaBtn.disabled = serviceClosed;
-    renderMarkers();
+    syncControls();
   }
 }
 
 async function submitPasswordLogin() {
-  if (pending || !captcha || serviceClosed) return;
+  if (pending || !captcha || connected || waitingForRestart) return;
   const username = usernameInput.value.trim();
   const domain = domainInput.value.trim();
   const password = passwordInput.value;
@@ -316,8 +482,7 @@ async function submitPasswordLogin() {
     return;
   }
   pending = true;
-  loadCaptchaBtn.disabled = true;
-  renderMarkers();
+  syncControls();
   setBox(pwdStatus, '正在向服务器官方客户端提交密码与验证码…');
   try {
     const response = await fetch('/password/login', {
@@ -337,18 +502,19 @@ async function submitPasswordLogin() {
     captcha = null;
     points = [];
     hideCaptchaStage();
-    if (data.status) setBadge(data.status);
-    if (response.status === 503) {
-      markServiceClosed(data.error || '登录网页服务已自动关闭。如需重新登录，请重启容器。', 'err');
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
       return;
     }
+    if (data.instanceId) currentInstanceId = data.instanceId;
+    if (data.status) setBadge(data.status);
     if (response.ok && data.ok) {
       passwordInput.value = '';
-      if (data.closing || ['online', 'login'].includes(data.status)) {
-        markServiceClosed(formatConnectedMessage('连接成功，客户端状态：' + (data.status || 'online'), data.socks5), 'ok', data.socks5);
+      if (isConnectedStatus(data.status)) {
+        applyConnectedState(data.status, data.socks5, '连接成功，客户端状态：' + (data.status || 'online'));
       } else {
         setBox(pwdStatus, '密码与验证码校验成功，正在等待官方客户端完成连接…', 'ok');
-        setTimeout(pollStatus, 800);
+        scheduleNextPoll(800);
       }
     } else {
       setBox(pwdStatus, (data.error || '登录失败') + '（验证码已失效，请重新获取）', 'err');
@@ -357,26 +523,26 @@ async function submitPasswordLogin() {
     setBox(pwdStatus, error.message, 'err');
   } finally {
     pending = false;
-    loadCaptchaBtn.disabled = serviceClosed;
-    renderMarkers();
+    syncControls();
   }
 }
 
 async function refreshDingTalk() {
-  if (pending || serviceClosed) return;
+  if (pending || connected || waitingForRestart) return;
   pending = true;
-  refreshQrBtn.disabled = true;
+  syncControls();
   setBox(qrStatus, '正在通知服务器官方客户端刷新钉钉二维码…');
   try {
     const response = await fetch('/refresh', { method: 'POST' });
     const data = await response.json();
-    if (response.status === 503) {
-      markServiceClosed(data.error || '登录网页服务已自动关闭。如需重新登录，请重启容器。', 'err');
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
       return;
     }
+    if (data.instanceId) currentInstanceId = data.instanceId;
     if (data.status) setBadge(data.status);
-    if (data.closing || ['online', 'login'].includes(data.status)) {
-      markServiceClosed(formatConnectedMessage('aTrust 客户端状态：' + data.status + '，已连接', data.socks5), 'ok', data.socks5);
+    if (isConnectedStatus(data.status)) {
+      applyConnectedState(data.status, data.socks5);
       return;
     }
     if (!response.ok) throw new Error(data.error || '刷新失败');
@@ -392,12 +558,32 @@ async function refreshDingTalk() {
     setBox(qrStatus, error.message, 'err');
   } finally {
     pending = false;
-    refreshQrBtn.disabled = serviceClosed;
+    syncControls();
+  }
+}
+
+async function requestContainerRestart() {
+  if (waitingForRestart) return;
+  restartConfirmOpen = false;
+  confirmRestartBtn.disabled = true;
+  cancelRestartBtn.disabled = true;
+  restartBtn.disabled = true;
+  setBox(restartStatus, '正在发送容器重启指令…', 'warn');
+  restartStatus.hidden = false;
+  try {
+    const response = await fetchWithTimeout('/restart', { method: 'POST' }, 8000);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '触发容器重启失败');
+    enterRestartingState(data.instanceId || currentInstanceId, data.message || '已触发容器重启，正在等待容器恢复以重新登录…');
+  } catch (error) {
+    setBox(restartStatus, '重启容器失败：' + (error && error.message ? error.message : '请求异常'), 'err');
+    restartStatus.hidden = false;
+    syncControls();
   }
 }
 
 captchaImg.addEventListener('click', event => {
-  if (!captcha || pending || points.length >= 10) return;
+  if (!captcha || pending || connected || waitingForRestart || points.length >= 10) return;
   const rect = captchaImg.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
   const x = Math.max(0, Math.min(captcha.width - 1, Math.round((event.clientX - rect.left) * captcha.width / rect.width)));
@@ -413,7 +599,21 @@ undoBtn.addEventListener('click', () => { points.pop(); renderMarkers(); });
 clearBtn.addEventListener('click', () => { points = []; renderMarkers(); });
 submitPwdBtn.addEventListener('click', submitPasswordLogin);
 refreshQrBtn.addEventListener('click', refreshDingTalk);
-timer = setInterval(pollStatus, 3000);
+restartBtn.addEventListener('click', () => {
+  if (waitingForRestart) return;
+  restartConfirmOpen = !restartConfirmOpen;
+  if (restartConfirmOpen && restartStatus.classList.contains('err')) {
+    restartStatus.hidden = true;
+  }
+  syncControls();
+});
+cancelRestartBtn.addEventListener('click', () => {
+  restartConfirmOpen = false;
+  syncControls();
+});
+confirmRestartBtn.addEventListener('click', requestContainerRestart);
+
+syncControls();
 pollStatus();
 </script>
 </html>

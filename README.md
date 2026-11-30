@@ -25,7 +25,7 @@ flowchart LR
 
 | 部署方案 | Compose 配置文件 | 镜像标签与支持架构 | 登录认证方式 | 登录网页默认监听 | 宿主机代理端口 | 特点与适用场景 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **方案一：官方 aTrust 客户端容器（推荐）** | [`deploy/hziee/compose.atrust.yaml`](deploy/hziee/compose.atrust.yaml) | `ghcr.io/oyamameek/hzieevpn-easyconnect:atrust-latest`（`linux/amd64`） | 统一网页支持**账号密码 + 点选验证码**与**钉钉扫码**双模式 | `0.0.0.0:58081`（登录成功或满 10 分钟自动关闭） | SOCKS5 `127.0.0.1:1080`<br>HTTP `127.0.0.1:8888` | 完整官方客户端协议兼容，无头 `Xvfb` 运行，内置每 60 秒保活；需宿主机提供 `/dev/net/tun` 与 `NET_ADMIN` |
+| **方案一：官方 aTrust 客户端容器（推荐）** | [`deploy/hziee/compose.atrust.yaml`](deploy/hziee/compose.atrust.yaml) | `ghcr.io/oyamameek/hzieevpn-easyconnect:atrust-latest`（`linux/amd64`） | 统一网页支持**账号密码 + 点选验证码**与**钉钉扫码**双模式 | `0.0.0.0:58081`（登录成功后保持运行，支持网页内一键重启容器重新登录） | SOCKS5 `127.0.0.1:1080`<br>HTTP `127.0.0.1:8888` | 完整官方客户端协议兼容，无头 `Xvfb` 运行，内置每 60 秒保活；需宿主机提供 `/dev/net/tun` 与 `NET_ADMIN` |
 | **方案二：Go 无图形客户端（账号密码）** | [`deploy/hziee/compose.headless.yaml`](deploy/hziee/compose.headless.yaml) | `ghcr.io/oyamameek/hzieevpn-easyconnect:latest`（`linux/amd64`、`linux/arm64`） | 学校上网账号密码（`auth/psw`、`ShenLan` 域）+ 验证码网页 | `127.0.0.1:18081`（仅首次登录期间由脚本启动） | SOCKS5 `127.0.0.1:1080`<br>HTTP `127.0.0.1:8888` | 用户态运行，无需 `tun` 设备与特权能力，支持 ARM64；需宿主机网络直连学校 VPN 数据节点 |
 | **方案三：Go 无图形客户端（钉钉扫码）** | [`deploy/hziee/compose.dingtalk.yaml`](deploy/hziee/compose.dingtalk.yaml) | `ghcr.io/oyamameek/hzieevpn-easyconnect:latest`（`linux/amd64`、`linux/arm64`） | 钉钉扫码（`auth/dingtalk`、`dingtalk` 域） | `127.0.0.1:28081`（登录成功或满 10 分钟自动关闭） | SOCKS5 `127.0.0.1:11081`<br>HTTP `127.0.0.1:18889` | 无需在服务器保存账号密码，独立端口与会话目录，可与 `1080`/`8888` 服务同时部署 |
 
@@ -105,7 +105,7 @@ docker compose -f compose.atrust.yaml logs --tail=50 -f atrust
 1. **密码登录**：在“密码登录”标签页输入学校“上网账号(I-XG)”与密码（未包含 `@` 后缀时服务端默认补全 `@ShenLan` 登录域），点击“获取 / 刷新验证码”，按图片上方的提示文字依次点击对应字形，点击提交。每张验证码有效期为 5 分钟且仅可提交一次；若预登录会话超时，服务端会自动重载官方登录窗口并获取新验证码。
 2. **钉钉扫码**：切换到“钉钉扫码”标签页，点击“刷新客户端二维码”，使用手机钉钉扫描页面二维码并在手机端确认登录。
 
-**连接成功与自动关闭机制**：客户端完成认证进入在线状态（`online`/`login`）后，网页会直接显示本机 SOCKS5 开放端口（默认 `127.0.0.1:1080`，无账号密码、仅允许本地连接），随后登录网页服务自动关闭监听以收敛暴露窗口；容器启动满 10 分钟（`600` 秒）仍未完成登录时也会自动关闭网页。VPN 隧道、代理与每分钟保活继续后台运行。后续若会话过期需要重新登录，重启容器即可再次开启 10 分钟登录窗口：
+**连接成功与网页重启重新登录**：客户端完成认证进入在线状态（`online`/`login`）后，网页会直接显示本机 SOCKS5 开放端口（默认 `127.0.0.1:1080`，无账号密码、仅允许本地连接），且登录网页服务**保持常驻运行、不自动关闭**。VPN 隧道、代理与每分钟保活持续在后台运行。后续若会话过期、隧道异常或需要切换账号重新登录，可直接点击网页底部的**“重启容器重新登录”**按钮（配合 `compose.atrust.yaml` 中的 `restart: unless-stopped` 自动拉起新容器并在页面恢复后重新登录），也可在服务器执行命令手动重启：
 
 ```bash
 docker compose -f compose.atrust.yaml restart atrust
@@ -251,7 +251,7 @@ docker compose -f <compose文件> stop
 ```
 
 - **会话过期重新登录**：
-  - **方案一**：执行 `docker compose -f compose.atrust.yaml restart atrust`，重新打开 `58081` 登录网页完成认证。
+  - **方案一**：在 `58081` 登录网页点击“重启容器重新登录”，或在服务器执行 `docker compose -f compose.atrust.yaml restart atrust` 后重新完成认证。
   - **方案二**：先执行 `docker compose -f compose.headless.yaml stop vpn`，运行 `python3 captcha_web.py` 完成点选并按 `Ctrl+C` 退出，再执行 `docker compose -f compose.headless.yaml up -d`。
   - **方案三**：执行 `docker compose -f compose.dingtalk.yaml restart vpn`，从日志获取新的 `#<token>` 链接扫码。
 - **更新镜像与固定版本**：
@@ -289,7 +289,7 @@ docker build --platform linux/amd64 -f Dockerfile.atrust -t hziee-vpn:atrust-loc
 
 ## 常见问题排查
 
-- **访问 `58081` 登录网页连接被拒绝或无响应**：登录网页在客户端上线或容器启动满 10 分钟后会自动关闭监听；如需重新登录，执行 `docker compose -f compose.atrust.yaml restart atrust`。公网直连时还需检查云服务器安全组与宿主机防火墙是否放行 TCP `58081`。
+- **访问 `58081` 登录网页连接被拒绝或无响应**：登录网页默认常驻运行；如遇无法访问，检查容器是否正在重启或运行异常（`docker compose -f compose.atrust.yaml ps` / `logs`），公网直连时还需检查云服务器安全组与宿主机防火墙是否放行 TCP `58081`。
 - **访问 `58081` 登录网页返回 `403 Forbidden`**：服务端校验请求头 `Host` 与同源 `Origin`。通过 SSH 本地端口转发或反向代理访问时，浏览器访问的端口须包含在容器环境变量 `ATRUST_PUBLIC_PORTS`（默认 `58081`）中。
 - **方案一容器启动报错 `Failed to create tun interface`**：宿主机缺少 `/dev/net/tun` 设备或未授予 `NET_ADMIN` 能力；开启宿主机 TUN 模块，或改用无需 TUN 设备的方案二、方案三。
 - **Go 客户端报错 `VPN client setup error: no reachable node for ip request`**：部署主机能够访问认证入口 `vpn.hziee.edu.cn:443`，但无法连接学校下发的 VPN 数据节点（如 TCP `10441` 超时）；请更换至能直连学校数据节点的网络环境。

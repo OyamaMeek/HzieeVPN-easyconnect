@@ -11,7 +11,9 @@ const {
   allowedHost,
   authorized,
   parseSocksPort,
+  parseStartPid,
   buildSocks5Info,
+  defaultRestartContainer,
   qrData,
   sanitizeMessage,
   validatePasswordLogin,
@@ -185,16 +187,14 @@ test('validates password login payload, coordinates, domain and challenge', () =
   }
 });
 
-test('unified high-port web server supports password captcha flow, DingTalk QR, and auto-closes after login', async () => {
+test('unified high-port web server supports password captcha flow, DingTalk QR, and stays online after login', async () => {
   let statusValue = 'logout';
   let dingTalkRefreshes = 0;
   let loginCalls = 0;
 
   const server = createServer({
     publicPorts: [58081],
-    autoCloseTimeoutMs: 60000,
-    statusPollIntervalMs: 50,
-    closeDelayMs: 50,
+    instanceId: 'inst-login-test',
     getLoginStatus: () => statusValue,
     readDingTalk: async ({ refresh }) => {
       if (refresh) dingTalkRefreshes += 1;
@@ -225,7 +225,6 @@ test('unified high-port web server supports password captcha flow, DingTalk QR, 
     Host: '203.0.113.10:58081',
     Origin: 'http://203.0.113.10:58081',
   };
-  const closed = new Promise(resolve => server.once('close', resolve));
 
   try {
     const page = await httpRequest(port, 'GET', '/', { Host: '203.0.113.10:58081' });
@@ -233,6 +232,7 @@ test('unified high-port web server supports password captcha flow, DingTalk QR, 
     assert.equal(page.headers['cache-control'], 'no-store');
     assert.match(page.body, /密码登录/);
     assert.match(page.body, /钉钉扫码/);
+    assert.match(page.body, /重启容器重新登录/);
 
     const denied = await httpRequest(port, 'GET', '/status', { Host: '203.0.113.10:58081', Origin: 'http://evil.test' });
     assert.equal(denied.status, 403);
@@ -241,6 +241,9 @@ test('unified high-port web server supports password captcha flow, DingTalk QR, 
     assert.equal(directStatus.status, 200);
     const directBody = JSON.parse(directStatus.body);
     assert.equal(directBody.status, 'logout');
+    assert.equal(directBody.loggedIn, false);
+    assert.equal(directBody.restarting, false);
+    assert.equal(directBody.instanceId, 'inst-login-test');
     assert.equal(directBody.socks5, null);
 
     const qrRes = await httpRequest(port, 'POST', '/refresh', apiHeaders);
@@ -290,7 +293,9 @@ test('unified high-port web server supports password captcha flow, DingTalk QR, 
     const okBody = JSON.parse(okLogin.body);
     assert.equal(okBody.ok, true);
     assert.equal(okBody.status, 'online');
-    assert.equal(okBody.closing, true);
+    assert.equal(okBody.loggedIn, true);
+    assert.equal(okBody.restarting, false);
+    assert.equal(okBody.instanceId, 'inst-login-test');
     assert.deepEqual(okBody.socks5, {
       host: '127.0.0.1',
       port: 1080,
@@ -300,60 +305,198 @@ test('unified high-port web server supports password captcha flow, DingTalk QR, 
     });
     assert.equal(loginCalls, 2);
 
-    await closed;
-    assert.equal(server.listening, false);
-    await assert.rejects(() => httpRequest(port, 'GET', '/status', apiHeaders));
-  } finally {
-    if (server.listening) await new Promise(resolve => server.close(resolve));
-  }
-});
-
-test('auto-closes login server when client enters online state in background', async () => {
-  let statusValue = 'logout';
-  const server = createServer({
-    publicPorts: [58081],
-    autoCloseTimeoutMs: 60000,
-    statusPollIntervalMs: 25,
-    closeDelayMs: 30,
-    getLoginStatus: () => statusValue,
-    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
-    fetchCaptcha: async () => { throw new Error('unused'); },
-    submitPassword: async () => { throw new Error('unused'); },
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const closed = new Promise(resolve => server.once('close', resolve));
-  try {
+    // Web service must remain open after login succeeds
+    await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(server.listening, true);
-    statusValue = 'online';
-    await closed;
-    assert.equal(server.listening, false);
+
+    const pageAfterLogin = await httpRequest(port, 'GET', '/', { Host: '203.0.113.10:58081' });
+    assert.equal(pageAfterLogin.status, 200);
+    assert.match(pageAfterLogin.body, /重启容器重新登录/);
+
+    const statusAfterLogin = await httpRequest(port, 'GET', '/status?mode=password', apiHeaders);
+    assert.equal(statusAfterLogin.status, 200);
+    const afterBody = JSON.parse(statusAfterLogin.body);
+    assert.equal(afterBody.status, 'online');
+    assert.equal(afterBody.loggedIn, true);
+    assert.equal(afterBody.restarting, false);
+    assert.equal(afterBody.socks5.address, '127.0.0.1:1080');
+
+    const capWhileOnline = await httpRequest(port, 'POST', '/password/captcha', apiHeaders);
+    assert.equal(capWhileOnline.status, 409);
+    assert.equal(JSON.parse(capWhileOnline.body).loggedIn, true);
+    assert.equal(server.listening, true);
+
+    // If session later logs out, the persistent web server accepts login again
+    statusValue = 'logout';
+    const capAfterDrop = await httpRequest(port, 'POST', '/password/captcha', apiHeaders);
+    assert.equal(capAfterDrop.status, 200);
+    assert.ok(JSON.parse(capAfterDrop.body).challenge);
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
   }
 });
 
-test('auto-closes login server after idle timeout without login', async () => {
+test('POST /restart enforces origin check, triggers container restart once, and reports restarting status', async () => {
+  let restartCalls = 0;
+  let releaseBusy = null;
+  const busyEntered = new Promise(resolve => {
+    releaseBusy = resolve;
+  });
+  let unblockBusy = null;
+  const busyBlocker = new Promise(resolve => {
+    unblockBusy = resolve;
+  });
+  let restartDoneResolve = null;
+  const restartDone = new Promise(resolve => {
+    restartDoneResolve = resolve;
+  });
+
   const server = createServer({
     publicPorts: [58081],
-    autoCloseTimeoutMs: 60,
-    statusPollIntervalMs: 25,
-    closeDelayMs: 20,
-    getLoginStatus: () => 'logout',
-    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
+    instanceId: 'inst-restart-test',
+    restartDelayMs: 25,
+    getLoginStatus: () => 'online',
+    readDingTalk: async () => {
+      releaseBusy();
+      await busyBlocker;
+      return { image: null, frames: [], sources: [] };
+    },
     fetchCaptcha: async () => { throw new Error('unused'); },
     submitPassword: async () => { throw new Error('unused'); },
+    restartContainer: () => {
+      restartCalls += 1;
+      restartDoneResolve();
+    },
   });
+
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const closed = new Promise(resolve => server.once('close', resolve));
+  const { port } = server.address();
+  const apiHeaders = {
+    Host: '203.0.113.10:58081',
+    Origin: 'http://203.0.113.10:58081',
+  };
+
   try {
-    await closed;
-    assert.equal(server.listening, false);
+    const getNotAllowed = await httpRequest(port, 'GET', '/restart', apiHeaders);
+    assert.equal(getNotAllowed.status, 404);
+
+    const badOrigin = await httpRequest(port, 'POST', '/restart', {
+      Host: '203.0.113.10:58081',
+      Origin: 'http://evil.test',
+    });
+    assert.equal(badOrigin.status, 403);
+    assert.equal(restartCalls, 0);
+
+    const res1 = await httpRequest(port, 'POST', '/restart', apiHeaders);
+    assert.equal(res1.status, 202);
+    const body1 = JSON.parse(res1.body);
+    assert.equal(body1.ok, true);
+    assert.equal(body1.restarting, true);
+    assert.equal(body1.instanceId, 'inst-restart-test');
+
+    // Status during restart reflects restarting=true and login endpoints return 503
+    const statusDuring = await httpRequest(port, 'GET', '/status?mode=password', apiHeaders);
+    assert.equal(statusDuring.status, 200);
+    const statusBody = JSON.parse(statusDuring.body);
+    assert.equal(statusBody.status, 'restarting');
+    assert.equal(statusBody.restarting, true);
+    assert.equal(statusBody.loggedIn, false);
+    assert.equal(statusBody.socks5, null);
+
+    const capDuring = await httpRequest(port, 'POST', '/password/captcha', apiHeaders);
+    assert.equal(capDuring.status, 503);
+    assert.equal(JSON.parse(capDuring.body).restarting, true);
+
+    // Duplicate POST /restart is idempotent and does not fire restartContainer twice
+    const res2 = await httpRequest(port, 'POST', '/restart', apiHeaders);
+    assert.equal(res2.status, 202);
+    assert.equal(JSON.parse(res2.body).restarting, true);
+
+    await restartDone;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(restartCalls, 1);
   } finally {
+    unblockBusy();
     if (server.listening) await new Promise(resolve => server.close(resolve));
   }
 });
 
-test('atrust_qr.html hides hidden containers, omits token gate, displays SOCKS5 port after login, and handles auto-close', () => {
+test('POST /restart succeeds even while another client operation is busy', async () => {
+  let restartCalls = 0;
+  let markBusy = null;
+  const enteredBusy = new Promise(resolve => { markBusy = resolve; });
+  let releaseBusy = null;
+  const holdBusy = new Promise(resolve => { releaseBusy = resolve; });
+  let restartDoneResolve = null;
+  const restartDone = new Promise(resolve => { restartDoneResolve = resolve; });
+
+  const server = createServer({
+    publicPorts: [58081],
+    restartDelayMs: 10,
+    getLoginStatus: () => 'logout',
+    readDingTalk: async () => {
+      markBusy();
+      await holdBusy;
+      return { image: null, frames: [], sources: [] };
+    },
+    fetchCaptcha: async () => { throw new Error('unused'); },
+    submitPassword: async () => { throw new Error('unused'); },
+    restartContainer: () => {
+      restartCalls += 1;
+      restartDoneResolve();
+    },
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const apiHeaders = {
+    Host: '203.0.113.10:58081',
+    Origin: 'http://203.0.113.10:58081',
+  };
+
+  try {
+    const slowRefresh = httpRequest(port, 'POST', '/refresh', apiHeaders);
+    await Promise.race([
+      enteredBusy,
+      slowRefresh.then(() => { throw new Error('expected /refresh to wait in busy handler'); }),
+    ]);
+
+    const restartRes = await httpRequest(port, 'POST', '/restart', apiHeaders);
+    assert.equal(restartRes.status, 202);
+    assert.equal(JSON.parse(restartRes.body).restarting, true);
+
+    await restartDone;
+    assert.equal(restartCalls, 1);
+
+    releaseBusy();
+    await slowRefresh;
+  } finally {
+    releaseBusy();
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('parseStartPid and defaultRestartContainer signal ATRUST_START_PID with SIGUSR1 or fallback to PID 1 SIGTERM', () => {
+  assert.equal(parseStartPid('1'), 1);
+  assert.equal(parseStartPid('42'), 42);
+  for (const invalid of [undefined, '', '0', '-5', 'abc', '12.5']) {
+    assert.equal(parseStartPid(invalid), null);
+  }
+
+  const calls = [];
+  const fakeKill = (pid, sig) => calls.push([pid, sig]);
+  assert.deepEqual(
+    defaultRestartContainer({ env: { ATRUST_START_PID: '42' }, kill: fakeKill }),
+    { pid: 42, signal: 'SIGUSR1' },
+  );
+  assert.deepEqual(
+    defaultRestartContainer({ env: {}, kill: fakeKill }),
+    { pid: 1, signal: 'SIGTERM' },
+  );
+  assert.deepEqual(calls, [[42, 'SIGUSR1'], [1, 'SIGTERM']]);
+});
+
+test('atrust_qr.html hides hidden containers, omits token gate, displays SOCKS5 port after login, stays open, and exposes container restart', () => {
   const html = fs.readFileSync(path.join(__dirname, 'atrust_qr.html'), 'utf8');
   assert.match(html, /\[hidden\]\{display:none !important\}/);
   assert.doesNotMatch(html, /id="tokenGate"/);
@@ -364,7 +507,12 @@ test('atrust_qr.html hides hidden containers, omits token gate, displays SOCKS5 
   assert.match(html, /id="socksPort"/);
   assert.match(html, /无账号密码/);
   assert.match(html, /仅允许本地连接/);
-  assert.match(html, /自动关闭/);
+  assert.doesNotMatch(html, /自动关闭/);
+  assert.match(html, /id="restartContainer"/);
+  assert.match(html, /id="restartConfirm"[^>]*hidden/);
+  assert.match(html, /id="confirmRestart"/);
+  assert.match(html, /\/restart/);
+  assert.match(html, /重启容器重新登录/);
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'expected inline script block');
   assert.doesNotThrow(() => new Function(scriptMatch[1]));
@@ -386,14 +534,12 @@ test('parseSocksPort and buildSocks5Info enforce local-only no-auth metadata', (
   });
 });
 
-test('GET /status returns configured local-only no-auth SOCKS5 port only after login', async () => {
+test('GET /status returns configured local-only no-auth SOCKS5 port only after login and keeps server open', async () => {
   let statusValue = 'logout';
   const server = createServer({
     publicPorts: [58081],
     socksPort: 11080,
-    autoCloseTimeoutMs: 60000,
-    statusPollIntervalMs: 0,
-    closeDelayMs: 50,
+    instanceId: 'inst-socks-test',
     getLoginStatus: () => statusValue,
     readDingTalk: async () => ({ image: ONE_PIXEL_PNG, frames: [], sources: [] }),
     fetchCaptcha: async () => { throw new Error('unused'); },
@@ -402,7 +548,6 @@ test('GET /status returns configured local-only no-auth SOCKS5 port only after l
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const headers = { Host: '203.0.113.10:58081', Origin: 'http://203.0.113.10:58081' };
-  const closed = new Promise(resolve => server.once('close', resolve));
   try {
     const before = await httpRequest(port, 'GET', '/status?mode=dingtalk', headers);
     assert.equal(before.status, 200);
@@ -413,7 +558,9 @@ test('GET /status returns configured local-only no-auth SOCKS5 port only after l
     assert.equal(after.status, 200);
     const body = JSON.parse(after.body);
     assert.equal(body.status, 'online');
-    assert.equal(body.closing, true);
+    assert.equal(body.loggedIn, true);
+    assert.equal(body.restarting, false);
+    assert.equal(body.instanceId, 'inst-socks-test');
     assert.deepEqual(body.socks5, {
       host: '127.0.0.1',
       port: 11080,
@@ -421,7 +568,8 @@ test('GET /status returns configured local-only no-auth SOCKS5 port only after l
       auth: false,
       localOnly: true,
     });
-    await closed;
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(server.listening, true);
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
   }

@@ -8,9 +8,7 @@ const LOOPBACK_PORT = 28081;
 const DEFAULT_SOCKS_PORT = 1080;
 const CAPTCHA_MAX_BYTES = 2 * 1024 * 1024;
 const CAPTCHA_TTL_MS = 300000;
-const AUTO_CLOSE_TIMEOUT_MS = 10 * 60 * 1000;
-const STATUS_POLL_INTERVAL_MS = 2000;
-const CLOSE_DELAY_MS = 5000;
+const RESTART_DELAY_MS = 300;
 const LOGIN_BODY_MAX_BYTES = 16384;
 const DEFAULT_DOMAIN = 'ShenLan';
 const TRUSTED_CAPTCHA_HOSTS = ['vpn.hziee.edu.cn', '127.0.0.1', 'localhost.sangfor.com.cn'];
@@ -496,67 +494,75 @@ function readJsonBody(request, maxBytes = LOGIN_BODY_MAX_BYTES) {
   });
 }
 
+function parseStartPid(raw) {
+  const pid = Number(raw);
+  return Number.isInteger(pid) && pid >= 1 ? pid : null;
+}
+
+function defaultRestartContainer({ env = process.env, kill = process.kill.bind(process) } = {}) {
+  const startPid = parseStartPid(env && env.ATRUST_START_PID);
+  if (startPid !== null) {
+    kill(startPid, 'SIGUSR1');
+    return { pid: startPid, signal: 'SIGUSR1' };
+  }
+  kill(1, 'SIGTERM');
+  return { pid: 1, signal: 'SIGTERM' };
+}
+
 function createServer(options) {
   const {
     publicPorts = DEFAULT_PUBLIC_PORTS,
     socksPort = SOCKS_PORT,
     htmlPath = path.join(__dirname, 'atrust_qr.html'),
-    autoCloseTimeoutMs = AUTO_CLOSE_TIMEOUT_MS,
-    statusPollIntervalMs = STATUS_POLL_INTERVAL_MS,
-    closeDelayMs = CLOSE_DELAY_MS,
+    restartDelayMs = RESTART_DELAY_MS,
+    instanceId = crypto.randomBytes(8).toString('hex'),
     getLoginStatus,
     readDingTalk,
     fetchCaptcha,
     submitPassword,
+    restartContainer = () => defaultRestartContainer(),
   } = options;
   const socks5Info = buildSocks5Info(socksPort);
   let busy = false;
   let activeCaptcha = null;
-  let closing = false;
-  let closed = false;
-  let pollTimer = null;
-  let timeoutTimer = null;
-  let closeTimer = null;
-  let forceCloseTimer = null;
+  let restarting = false;
+  let restartTriggered = false;
+  let restartTimer = null;
+  let restartDeadline = 0;
 
   function clearTimers() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
-    if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
-    if (forceCloseTimer) { clearTimeout(forceCloseTimer); forceCloseTimer = null; }
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    restartDeadline = 0;
   }
 
-  function finalizeClose(reason) {
-    if (closed) return;
-    closed = true;
-    closing = true;
+  function executeRestart() {
+    if (restartTriggered) return;
+    restartTriggered = true;
     clearTimers();
-    if (server.listening) {
-      console.log('[aTrust Web] Closing login web server (' + reason + ')');
-      server.close();
-      if (typeof server.closeIdleConnections === 'function') {
-        server.closeIdleConnections();
-      }
-      forceCloseTimer = setTimeout(() => {
-        if (typeof server.closeAllConnections === 'function') {
-          server.closeAllConnections();
-        }
-      }, 200);
-      if (typeof forceCloseTimer.unref === 'function') forceCloseTimer.unref();
+    console.log('[aTrust Web] Triggering container restart for re-login');
+    try {
+      restartContainer();
+    } catch (error) {
+      console.error('[aTrust Web] container restart failed:', sanitizeMessage(error && error.message));
     }
   }
 
-  function scheduleClose(reason, delayMs = 0) {
-    if (closed) return;
-    closing = true;
-    if (delayMs <= 0) {
-      finalizeClose(reason);
+  function scheduleRestart(delayMs = restartDelayMs) {
+    if (restartTriggered) return;
+    const waitMs = Math.max(0, Number(delayMs) || 0);
+    if (waitMs === 0) {
+      executeRestart();
       return;
     }
-    if (!closeTimer) {
-      closeTimer = setTimeout(() => finalizeClose(reason), delayMs);
-      if (typeof closeTimer.unref === 'function') closeTimer.unref();
-    }
+    const deadline = Date.now() + waitMs;
+    if (restartTimer && restartDeadline <= deadline) return;
+    if (restartTimer) clearTimeout(restartTimer);
+    restartDeadline = deadline;
+    restartTimer = setTimeout(executeRestart, waitMs);
+    if (typeof restartTimer.unref === 'function') restartTimer.unref();
   }
 
   const server = http.createServer(async (request, response) => {
@@ -571,17 +577,10 @@ function createServer(options) {
       response.writeHead(status, Object.assign({}, headers, extraHeaders, { 'Content-Type': type }));
       response.end(typeof data === 'string' ? data : JSON.stringify(data));
     }
-    function sendAndClose(status, data, reason) {
-      closing = true;
-      response.once('finish', () => finalizeClose(reason));
-      scheduleClose(reason, Math.min(closeDelayMs, 1500));
-      send(status, data, 'application/json; charset=utf-8', { Connection: 'close' });
-    }
     if (!allowedHost(request.headers.host, publicPorts)) return send(403, { error: '来源不允许' });
     const parsedUrl = new URL(request.url || '/', 'http://127.0.0.1');
     const pathname = parsedUrl.pathname;
     if (pathname === '/' && request.method === 'GET') {
-      if (closing) return send(503, { error: '登录网页服务已自动关闭' }, 'application/json; charset=utf-8', { Connection: 'close' });
       return send(200, fs.readFileSync(htmlPath, 'utf8'), 'text/html; charset=utf-8');
     }
     if (!authorized(request.headers, publicPorts)) return send(403, { error: '来源不允许' });
@@ -590,11 +589,54 @@ function createServer(options) {
     const isRefresh = pathname === '/refresh' && request.method === 'POST';
     const isCaptcha = pathname === '/password/captcha' && request.method === 'POST';
     const isPasswordLogin = pathname === '/password/login' && request.method === 'POST';
-    if (!isStatus && !isRefresh && !isCaptcha && !isPasswordLogin) {
+    const isRestart = pathname === '/restart' && request.method === 'POST';
+    if (!isStatus && !isRefresh && !isCaptcha && !isPasswordLogin && !isRestart) {
       return send(404, { error: '接口不存在' });
     }
-    if (closing && !isStatus) {
-      return send(503, { error: '登录网页服务已自动关闭' }, 'application/json; charset=utf-8', { Connection: 'close' });
+    if (isRestart) {
+      if (restarting) {
+        return send(202, {
+          ok: true,
+          restarting: true,
+          instanceId,
+          message: '容器正在重启中，请稍候…',
+        }, 'application/json; charset=utf-8', { Connection: 'close' });
+      }
+      restarting = true;
+      activeCaptcha = null;
+      response.once('finish', () => scheduleRestart(restartDelayMs));
+      scheduleRestart(restartDelayMs + 1000);
+      return send(202, {
+        ok: true,
+        restarting: true,
+        instanceId,
+        message: '已触发容器重启，正在等待容器恢复以重新登录…',
+      }, 'application/json; charset=utf-8', { Connection: 'close' });
+    }
+    if (restarting) {
+      if (isStatus) {
+        const mode = parsedUrl.searchParams.get('mode') === 'password' ? 'password' : 'dingtalk';
+        return send(200, {
+          status: 'restarting',
+          mode,
+          loggedIn: false,
+          restarting: true,
+          instanceId,
+          image: null,
+          frames: [],
+          sources: [],
+          captchaActive: false,
+          captchaChallenge: null,
+          captchaWidth: null,
+          captchaHeight: null,
+          socks5: null,
+        });
+      }
+      return send(503, {
+        error: '容器正在重启中，请等待重启完成后重新登录',
+        restarting: true,
+        instanceId,
+      }, 'application/json; charset=utf-8', { Connection: 'close' });
     }
     if (busy) return send(409, { error: '正在操作官方客户端，请稍后重试' });
     busy = true;
@@ -602,12 +644,16 @@ function createServer(options) {
       const status = getLoginStatus();
       if (isStatus) {
         const mode = parsedUrl.searchParams.get('mode') === 'password' ? 'password' : 'dingtalk';
-        const captchaValid = Boolean(activeCaptcha && (Date.now() - activeCaptcha.createdAt) <= CAPTCHA_TTL_MS);
         const loggedIn = isLoggedIn(status);
+        if (loggedIn) activeCaptcha = null;
+        const captchaValid = Boolean(!loggedIn && activeCaptcha && (Date.now() - activeCaptcha.createdAt) <= CAPTCHA_TTL_MS);
         if (mode === 'password') {
-          const body = {
+          return send(200, {
             status,
             mode,
+            loggedIn,
+            restarting: false,
+            instanceId,
             image: null,
             frames: [],
             sources: [],
@@ -615,20 +661,19 @@ function createServer(options) {
             captchaChallenge: captchaValid ? activeCaptcha.challenge : null,
             captchaWidth: captchaValid ? activeCaptcha.width : null,
             captchaHeight: captchaValid ? activeCaptcha.height : null,
-            closing: loggedIn,
             socks5: loggedIn ? socks5Info : null,
-          };
-          if (loggedIn) return sendAndClose(200, body, 'logged-in');
-          return send(200, body);
+          });
         }
         const result = {
           status,
           mode,
+          loggedIn,
+          restarting: false,
+          instanceId,
           image: null,
           frames: [],
           sources: [],
           captchaActive: captchaValid,
-          closing: loggedIn,
           socks5: loggedIn ? socks5Info : null,
         };
         if (status === 'logout') {
@@ -637,7 +682,6 @@ function createServer(options) {
           result.frames = current.frames || [];
           result.sources = current.sources || [];
         }
-        if (loggedIn) return sendAndClose(200, result, 'logged-in');
         return send(200, result);
       }
 
@@ -647,11 +691,13 @@ function createServer(options) {
         const result = {
           status,
           mode: 'dingtalk',
+          loggedIn,
+          restarting: false,
+          instanceId,
           image: null,
           frames: [],
           sources: [],
           captchaActive: false,
-          closing: loggedIn,
           socks5: loggedIn ? socks5Info : null,
         };
         if (status === 'logout') {
@@ -660,21 +706,20 @@ function createServer(options) {
           result.frames = current.frames || [];
           result.sources = current.sources || [];
         }
-        if (loggedIn) return sendAndClose(200, result, 'logged-in');
         return send(200, result);
       }
 
       if (isCaptcha) {
         if (status !== 'logout') {
-          if (isLoggedIn(status)) {
-            return sendAndClose(409, {
-              error: '客户端当前状态为 ' + status + '，无需再次登录',
-              status,
-              closing: true,
-              socks5: socks5Info,
-            }, 'logged-in');
-          }
-          return send(409, { error: '客户端当前状态为 ' + status + '，无需再次登录', status });
+          const loggedIn = isLoggedIn(status);
+          return send(409, {
+            error: '客户端当前状态为 ' + status + '，无需再次登录',
+            status,
+            loggedIn,
+            restarting: false,
+            instanceId,
+            socks5: loggedIn ? socks5Info : null,
+          });
         }
         const captcha = await fetchCaptcha();
         if (!captcha || !captcha.image || !Number.isInteger(captcha.width) || !Number.isInteger(captcha.height)) {
@@ -692,6 +737,7 @@ function createServer(options) {
         };
         return send(200, {
           status,
+          instanceId,
           challenge,
           width: captcha.width,
           height: captcha.height,
@@ -733,18 +779,18 @@ function createServer(options) {
         const safeMessage = sanitizeMessage(authResult && authResult.message, secrets);
         const nextStatus = getLoginStatus();
         if (authResult && authResult.code === 0) {
-          const willClose = isLoggedIn(nextStatus);
-          const body = {
+          const loggedIn = isLoggedIn(nextStatus);
+          return send(200, {
             ok: true,
             code: 0,
             status: nextStatus,
-            closing: willClose,
-            socks5: willClose ? socks5Info : null,
+            loggedIn,
+            restarting: false,
+            instanceId,
+            socks5: loggedIn ? socks5Info : null,
             message: safeMessage || '密码与验证码校验成功',
             nextService: authResult.nextService || null,
-          };
-          if (willClose) return sendAndClose(200, body, 'logged-in');
-          return send(200, body);
+          });
         }
         return send(400, {
           ok: false,
@@ -764,25 +810,6 @@ function createServer(options) {
   });
   server.requestTimeout = 25000;
   server.on('error', error => console.error('[aTrust Web]', error.message));
-  server.on('listening', () => {
-    if (autoCloseTimeoutMs > 0) {
-      timeoutTimer = setTimeout(() => finalizeClose('timeout'), autoCloseTimeoutMs);
-      if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
-    }
-    if (statusPollIntervalMs > 0) {
-      pollTimer = setInterval(() => {
-        if (busy || closing || closed) return;
-        try {
-          if (isLoggedIn(getLoginStatus())) {
-            scheduleClose('logged-in', closeDelayMs);
-          }
-        } catch (error) {
-          console.error('[aTrust Web] status check failed:', sanitizeMessage(error && error.message));
-        }
-      }, statusPollIntervalMs);
-      if (typeof pollTimer.unref === 'function') pollTimer.unref();
-    }
-  });
   server.on('close', clearTimers);
   return server;
 }
@@ -904,7 +931,7 @@ function start(electron, appConfig, mainWindow) {
     },
   });
   server.listen(LISTEN_PORT, '127.0.0.1', () => {
-    console.log('[aTrust Web] Ready on container loopback port ' + LISTEN_PORT + ' (public ports: ' + publicPorts.join(',') + ', socks5: 127.0.0.1:' + SOCKS_PORT + ' no-auth local-only, auto-closes after login or ' + Math.round(AUTO_CLOSE_TIMEOUT_MS / 1000) + 's)');
+    console.log('[aTrust Web] Ready on container loopback port ' + LISTEN_PORT + ' (public ports: ' + publicPorts.join(',') + ', socks5: 127.0.0.1:' + SOCKS_PORT + ' no-auth local-only, stays online after login with container restart support)');
   });
   electron.app.on('before-quit', () => server.close());
 }
@@ -917,7 +944,9 @@ module.exports = {
   allowedHost,
   authorized,
   parseSocksPort,
+  parseStartPid,
   buildSocks5Info,
+  defaultRestartContainer,
   qrData,
   sanitizeMessage,
   validatePasswordLogin,

@@ -307,3 +307,57 @@ test('Dockerfile.atrust configures minute keepalive to 10.130.10.75 and removes 
   assert.equal(dockerfile.includes('FROM scratch'), false, 'Dockerfile.atrust should preserve base layers for incremental pulls');
   assert.equal(/EXPOSE\b.*\b(5901|8080)\b/.test(dockerfile), false, 'Dockerfile.atrust must not expose VNC/noVNC ports');
 });
+
+test('start.sh exports ATRUST_START_PID and exits with 75 on SIGUSR1 restart request', async t => {
+  const startRaw = fs.readFileSync(START_SCRIPT, 'utf8');
+  assert.match(startRaw, /export ATRUST_START_PID="\$\$"/);
+  assert.match(startRaw, /trap restart_container USR1/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-restart-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const readyFile = path.join(dir, 'ready');
+  const childPidFile = path.join(dir, 'child.pid');
+
+  const runner = spawn(
+    'bash',
+    [
+      '-c',
+      `source "${START_SCRIPT}"
+       trap restart_container USR1
+       sleep 30 &
+       sangfor_pid=$!
+       printf '%s\\n' "$sangfor_pid" > "${childPidFile}"
+       printf 'ready\\n' > "${readyFile}"
+       wait "$sangfor_pid"`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stderr = '';
+  runner.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
+  t.after(() => {
+    if (runner.exitCode === null) runner.kill('SIGKILL');
+  });
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !fs.existsSync(readyFile)) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(fs.existsSync(readyFile), true, 'expected test runner to enter wait');
+  const childPid = Number(fs.readFileSync(childPidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(childPid) && childPid > 0);
+
+  runner.kill('SIGUSR1');
+  const exitCode = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('start.sh restart_container did not exit on SIGUSR1')), 2000);
+    runner.once('exit', code => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+
+  assert.equal(exitCode, 75);
+  assert.match(stderr, /Restart requested/);
+  // Give the OS a moment to reap the terminated sleep child
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' });
+});
