@@ -728,6 +728,6 @@
   - 服务器 `/opt/hziee-vpn/compose.yaml`、`/opt/hziee-vpn/compose.yaml.pre-eb6bedb`
   - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：部署源为 `eb6bedb feat: keep aTrust login web alive after login and add container restart`。部署记录待提交。
+- **Git 提交**：部署源为 `eb6bedb feat: keep aTrust login web alive after login and add container restart`。部署记录已通过 `caceff4 docs: record Shanghai aTrust deployment` 推送至 `origin/master`。
 
 ---
