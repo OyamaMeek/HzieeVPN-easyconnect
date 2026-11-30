@@ -745,6 +745,6 @@
   - 服务器 `/opt/hziee-vpn/compose.yaml`、`/opt/hziee-vpn/compose.yaml.pre-public-20261130134437`
   - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：部署记录待提交。
+- **Git 提交**：`3c992aa docs: record Shanghai public login access`，已推送至 `origin/master`。
 
 ---
