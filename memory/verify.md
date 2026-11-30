@@ -1,5 +1,11 @@
 # 当前验证标准
 
+## Shanghai-Aliyun aTrust 更新（2026-11-30）
+
+- GitHub Actions `46351136779` 的 `test`、`image`、`atrust-image` 和两项镜像冒烟测试均通过。本地 Node.js 30/30、Python 12/12 通过。
+- 上海 Compose 校验通过，运行容器使用 `eb6bedb` 的固定摘要镜像。`1080`、`8888`、`58081` 均发布至 `127.0.0.1`。从本地直接请求原公网入口未取得 HTTP 响应。
+- 上海网页触发了容器重启，应用和容器均有重启日志，Docker 重启计数为 1，容器恢复 `running`。密码验证码返回 `272×192` PNG。复核认证状态为 `logout`。
+
 ## 根目录 README 详细部署指南（2026-11-24）
 
 - `README.md` 中的镜像名称与标签、Compose 文件路径、端口映射、挂载路径、环境变量与默认值、CLI 参数均与 `Dockerfile`、`Dockerfile.atrust`、`.github/workflows/build-image.yml`、`deploy/hziee/compose.*.yaml`、`deploy/hziee/atrust_qr.cjs`、`deploy/hziee/atrust-scripts/`、`deploy/hziee/captcha_web.py` 及 `configs/config.go` 保持一致。

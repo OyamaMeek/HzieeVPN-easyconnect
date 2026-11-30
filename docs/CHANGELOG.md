@@ -713,3 +713,21 @@
 - **Git 提交**：`7fc67b3 docs: add detailed deployment guide to README`
 
 ---
+
+## [2026-11-30 21:32] 更新上海阿里云 aTrust 部署
+
+- **需求/问题描述**：
+  > 将反重力修改的新版部署到上海阿里云。
+
+- **实际实现的功能与改动**：
+  - 在 Shanghai-Aliyun 将 aTrust 更新至 `eb6bedb` 发布的镜像，固定摘要 `sha256:6c09bcc20bb59a9ff1b0df000b69c6cd269d5e0299990abec646dc164c9e79c8`，保留持久数据卷与原 Compose 回退配置。
+  - 将登录页 `58081` 绑定到 `127.0.0.1`，防止公网调用免认证的重启接口。密码登录页通过服务器回环访问，Termius 本地转发规则尚未保存。
+  - GitHub Actions 测试和镜像冒烟测试、本地 Node.js 30 项及 Python 12 项测试、上海 Compose 校验均通过。实测网页触发容器重启后自动恢复，密码验证码返回 `272×192` PNG。VPN 当前待登录，钉钉二维码出图未确认。
+
+- **涉及文件**：
+  - 服务器 `/opt/hziee-vpn/compose.yaml`、`/opt/hziee-vpn/compose.yaml.pre-eb6bedb`
+  - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：部署源为 `eb6bedb feat: keep aTrust login web alive after login and add container restart`。部署记录待提交。
+
+---
