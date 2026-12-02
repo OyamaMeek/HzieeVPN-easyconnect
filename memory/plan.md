@@ -1,5 +1,12 @@
 # 当前设计与计划
 
+## GitHub Actions CI（2026-12-02）
+
+1. 扩展 `build-image.yml` 的分支推送触发范围，沿用源码、依赖和部署文件的路径过滤。分支推送、PR 和手动触发共用 `test` 任务。
+2. 沿用 Go、Python、Node.js 和 Compose 检查，Node.js 测试覆盖 aTrust 部署脚本语法与行为。
+3. 镜像任务在 PR 中验证构建，仅在 `master` 的推送或手动运行中发布。更新 README 的触发和检查说明。
+4. 本地验证工作流和测试命令，提交并推送当前分支后查看实际 Actions 任务结果。
+
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 
 1. 核对 `eb6bedb` 的 Actions 结果和镜像摘要，在上海服务器预拉取镜像并备份现行 Compose。

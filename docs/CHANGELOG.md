@@ -748,3 +748,20 @@
 - **Git 提交**：`3c992aa docs: record Shanghai public login access`，已推送至 `origin/master`。
 
 ---
+
+## [2026-12-02 13:07] 扩展 GitHub Actions CI
+
+- **需求/问题描述**：
+  > 为仓库设置 CI。
+
+- **实际实现的功能与改动**：
+  - 任意分支推送相关文件变更时执行 Go、Python、Node.js 和 Compose 检查。PR 验证两套镜像的构建，`master` 的相关推送与手动运行负责 GHCR 发布及容器启动检查。
+  - 本地通过 `actionlint`、`go test -mod=readonly ./...`、Python 12 项测试、Node.js 38 项测试、三份 Compose 配置校验和 `git diff --check`。
+
+- **涉及文件**：
+  - `.github/workflows/build-image.yml`、`README.md`
+  - `memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：待提交。
+
+---

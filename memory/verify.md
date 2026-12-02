@@ -1,5 +1,11 @@
 # 当前验证标准
 
+## GitHub Actions CI（2026-12-02）
+
+- `actionlint` 和 `git diff --check` 通过。分支路径规则覆盖源码、依赖、部署文件和工作流，镜像任务的执行条件覆盖 PR 和 `master`。
+- Go、Python、Node.js 测试通过，aTrust 部署 Bash 脚本逐文件通过 `bash -n`，三份 Compose 文件通过 `config --quiet`。
+- 将工作流推送至当前功能分支后，GitHub Actions 的 `test` 任务成功，两个镜像任务均被跳过。
+
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 
 - GitHub Actions `46351136779` 的 `test`、`image`、`atrust-image` 和两项镜像冒烟测试均通过。本地 Node.js 30/30、Python 12/12 通过。

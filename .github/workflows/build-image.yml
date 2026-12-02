@@ -1,8 +1,8 @@
-name: Build HZIEE VPN image
+name: CI and Build HZIEE VPN Images
 
 on:
   push:
-    branches: [master]
+    branches: ['**']
     paths:
       - '**/*.go'
       - client/atrust/auth/*.html
@@ -32,7 +32,7 @@ jobs:
         run: go test -mod=readonly ./...
       - name: Test captcha web
         run: python3 -B -m unittest discover -s deploy/hziee -p 'test_captcha_web.py' -v
-      - name: Test QR login boundaries
+      - name: Test QR login and aTrust runtime scripts
         run: node --test deploy/hziee/test_dingtalk_message.mjs deploy/hziee/test_atrust_qr.cjs deploy/hziee/test_atrust_runtime.cjs
       - name: Validate deployment config
         run: |
@@ -42,6 +42,7 @@ jobs:
 
   image:
     needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -81,6 +82,7 @@ jobs:
 
   atrust-image:
     needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read

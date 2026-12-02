@@ -1,5 +1,13 @@
 # 进度
 
+## GitHub Actions CI（2026-12-02）
+
+- [x] 核对 `master` 最近一次 Actions 运行和当前分支的推送规则。
+- [x] 扩展分支 CI、限定镜像发布范围并更新 README。
+- [x] 本地通过 `actionlint`、Go 测试、Python 12 项、Node.js 38 项和三份 Compose 配置检查。
+- [ ] 提交并推送当前功能分支。
+- [ ] 验证功能分支上的 GitHub Actions 运行结果。
+
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 
 - [x] 核对 `eb6bedb` 已发布并在上海切换到固定摘要镜像。保留 `/opt/hziee-vpn/compose.yaml.pre-eb6bedb` 与原数据卷。

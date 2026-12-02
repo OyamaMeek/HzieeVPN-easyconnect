@@ -274,7 +274,9 @@ docker compose -f <compose文件> stop
 
 ## 从源码构建与本地测试
 
-向 `master` 分支推送代码或部署脚本变更后，[`.github/workflows/build-image.yml`](.github/workflows/build-image.yml) 会自动执行 Go、Python、Node.js 单元测试与 Compose 配置校验，随后构建并推送到 GHCR：
+向任意分支推送源码、依赖、部署文件或工作流变更，提交 PR，或在 Actions 中手动运行时，工作流会执行 Go、Python、Node.js 测试和三份 Compose 配置校验。Node.js 测试包含 aTrust 部署脚本语法检查。[查看 CI 工作流](.github/workflows/build-image.yml)
+
+PR 会验证两套镜像的构建。向 `master` 推送相关变更或手动在 `master` 运行工作流时，检查通过后会将以下镜像发布到 GHCR，并执行容器启动检查。
 
 - **Go 客户端镜像**（[`Dockerfile`](Dockerfile)，`linux/amd64`、`linux/arm64`）：`ghcr.io/oyamameek/hzieevpn-easyconnect:latest` 与 `:sha-<完整提交哈希>`
 - **官方 aTrust 统一登录镜像**（[`Dockerfile.atrust`](Dockerfile.atrust)，`linux/amd64`）：`ghcr.io/oyamameek/hzieevpn-easyconnect:atrust-latest` 与 `:atrust-sha-<完整提交哈希>`
@@ -283,9 +285,12 @@ docker compose -f <compose文件> stop
 
 ```bash
 # 运行全套单元测试与运行时脚本校验
-go test ./...
+go test -mod=readonly ./...
 python3 -B -m unittest discover -s deploy/hziee -p 'test_captcha_web.py' -v
 node --test deploy/hziee/test_dingtalk_message.mjs deploy/hziee/test_atrust_qr.cjs deploy/hziee/test_atrust_runtime.cjs
+docker compose -f deploy/hziee/compose.headless.yaml config --quiet
+docker compose -f deploy/hziee/compose.dingtalk.yaml config --quiet
+docker compose -f deploy/hziee/compose.atrust.yaml config --quiet
 
 # 本地编译 Go 客户端可执行文件与容器镜像
 go build -trimpath -o bin/zju-connect .
