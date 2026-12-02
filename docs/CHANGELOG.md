@@ -757,11 +757,12 @@
 - **实际实现的功能与改动**：
   - 任意分支推送相关文件变更时执行 Go、Python、Node.js 和 Compose 检查。PR 验证两套镜像的构建，`master` 的相关推送与手动运行负责 GHCR 发布及容器启动检查。
   - 本地通过 `actionlint`、`go test -mod=readonly ./...`、Python 12 项测试、Node.js 38 项测试、三份 Compose 配置校验和 `git diff --check`。
+  - 功能分支的 GitHub Actions 运行 `46814818248` 中，`test` 成功，`image` 和 `atrust-image` 均跳过。
 
 - **涉及文件**：
   - `.github/workflows/build-image.yml`、`README.md`
   - `memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：待提交。
+- **Git 提交**：`177a67b7c8e78c674f651de9531d06dc77e576f4 ci: run checks on feature branch pushes`，已推送至 `origin/oyamahappa/chore-setup-ci`。
 
 ---

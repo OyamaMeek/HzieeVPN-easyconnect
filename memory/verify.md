@@ -4,7 +4,7 @@
 
 - `actionlint` 和 `git diff --check` 通过。分支路径规则覆盖源码、依赖、部署文件和工作流，镜像任务的执行条件覆盖 PR 和 `master`。
 - Go、Python、Node.js 测试通过，aTrust 部署 Bash 脚本逐文件通过 `bash -n`，三份 Compose 文件通过 `config --quiet`。
-- 将工作流推送至当前功能分支后，GitHub Actions 的 `test` 任务成功，两个镜像任务均被跳过。
+- GitHub Actions 运行 `46814818248` 在 `oyamahappa/chore-setup-ci` 的推送上触发，`test` 成功，`image` 和 `atrust-image` 均跳过。
 
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 

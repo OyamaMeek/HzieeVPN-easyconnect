@@ -5,8 +5,8 @@
 - [x] 核对 `master` 最近一次 Actions 运行和当前分支的推送规则。
 - [x] 扩展分支 CI、限定镜像发布范围并更新 README。
 - [x] 本地通过 `actionlint`、Go 测试、Python 12 项、Node.js 38 项和三份 Compose 配置检查。
-- [ ] 提交并推送当前功能分支。
-- [ ] 验证功能分支上的 GitHub Actions 运行结果。
+- [x] 提交 `177a67b` 并推送至 `origin/oyamahappa/chore-setup-ci`。
+- [x] GitHub Actions 运行 `46814818248` 中，`test` 成功，两个镜像任务均跳过。
 
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 
