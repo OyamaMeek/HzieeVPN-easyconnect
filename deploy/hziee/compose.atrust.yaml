@@ -16,6 +16,9 @@ services:
       - ATRUST_LISTEN_PORT=${ATRUST_WEB_PORT:-58081}
       - ATRUST_PUBLIC_PORTS=${ATRUST_WEB_PORT:-58081}
       - ATRUST_SOCKS_PORT=${ATRUST_SOCKS_PORT:-1080}
+      - ATRUST_CONFIG_PATH=${ATRUST_CONFIG_PATH:-/root/.atrust-web/credentials.json}
+      - ATRUST_AUTO_RECONNECT=${ATRUST_AUTO_RECONNECT:-1}
+      - ATRUST_RECONNECT_INTERVAL=${ATRUST_RECONNECT_INTERVAL:-15}
     volumes:
       - /opt/hziee-vpn/data:/root
     logging:

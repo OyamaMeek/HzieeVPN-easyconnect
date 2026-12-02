@@ -19,6 +19,9 @@ h1{font-size:20px;margin:0}
 .field{margin-bottom:12px;text-align:left}
 .field label{display:block;font-size:13px;color:#475569;margin-bottom:4px}
 .field input{width:100%;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}
+.field input:disabled{background:#f1f5f9;color:#64748b}
+.check-row{display:flex;align-items:center;gap:8px;margin:8px 0 12px;font-size:13px;color:#334155;cursor:pointer;user-select:none}
+.check-row input[type="checkbox"]{width:16px;height:16px;margin:0;accent-color:#1769d2;cursor:pointer}
 .row{display:grid;grid-template-columns:2fr 1fr;gap:10px}
 .stage{position:relative;display:inline-block;max-width:100%;margin:10px auto;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#f8fafc;user-select:none;touch-action:manipulation}
 .stage img{display:block;max-width:100%;height:auto;cursor:crosshair}
@@ -43,6 +46,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .proxy-label{display:block;font-size:12px;color:#475569;margin-bottom:2px}
 .proxy-value{display:inline-block;font:600 15px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#0f172a;user-select:all}
 .proxy-meta{font-size:13px;font-weight:600;color:#166534}
+.reconnect-banner{margin:0 0 16px;padding:10px 12px;border-radius:10px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a;font-size:13px}
+.reconnect-banner.warn{background:#fef3c7;border-color:#fde68a;color:#92400e}
+.reconnect-banner.err{background:#fee2e2;border-color:#fecaca;color:#991b1b}
+.reconnect-banner.ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
+.config-section{margin-top:20px;padding-top:16px;border-top:1px solid #e2e8f0}
+.config-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.config-title{font-size:14px;font-weight:700;color:#0f172a}
+.config-meta{font-size:13px;color:#475569;margin:0 0 10px}
+.config-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .restart-section{margin-top:20px;padding-top:16px;border-top:1px solid #e2e8f0}
 .restart-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .restart-desc{font-size:13px;color:#475569}
@@ -78,12 +90,17 @@ small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:cent
     </div>
   </div>
 </section>
+<section id="reconnectBanner" class="reconnect-banner" hidden aria-live="polite"></section>
 <div class="tabs" role="tablist">
   <button id="tabPassword" type="button" role="tab" aria-selected="true" class="active">密码登录</button>
   <button id="tabDingTalk" type="button" role="tab" aria-selected="false">钉钉扫码</button>
 </div>
 
 <section id="panelPassword">
+  <label id="useSavedRow" class="check-row" hidden>
+    <input id="useSavedCreds" type="checkbox">
+    <span id="useSavedLabel">使用本地保存的账号密码（无需重新输入）</span>
+  </label>
   <div class="row">
     <div class="field">
       <label for="username">账号</label>
@@ -98,6 +115,10 @@ small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:cent
     <label for="password">密码</label>
     <input id="password" type="password" autocomplete="current-password" placeholder="输入密码（仅发送到服务器官方客户端）">
   </div>
+  <label id="saveOnLoginRow" class="check-row">
+    <input id="saveCredsOnLogin" type="checkbox" checked>
+    <span>登录成功后保存到本地配置，并在断开时自动重连</span>
+  </label>
   <div class="center">
     <div id="captchaStage" class="stage" hidden>
       <img id="captchaImg" alt="官方密码登录图形验证码">
@@ -119,6 +140,24 @@ small{display:block;color:#64748b;margin-top:18px;font-size:12px;text-align:cent
   <div class="actions">
     <button id="refreshQr" type="button" class="primary">刷新客户端二维码</button>
   </div>
+</section>
+
+<section id="configSection" class="config-section" aria-label="本地配置与断开自动重连">
+  <div class="config-head">
+    <span class="config-title">本地配置与断开自动重连</span>
+    <span id="reconnectBadge" class="badge">未配置</span>
+  </div>
+  <p id="configSummary" class="config-meta">尚未保存本地账号密码配置。在上方填写账号密码后可保存到本地配置文件（仅服务器端 0600 权限存储），客户端断开后将自动尝试重连。</p>
+  <label class="check-row">
+    <input id="autoReconnectToggle" type="checkbox" checked>
+    <span>断开时自动重连（后台定期检测连接状态）</span>
+  </label>
+  <div class="config-actions">
+    <button id="saveConfigBtn" type="button" class="secondary">保存账号密码到本地配置</button>
+    <button id="reconnectNowBtn" type="button" class="secondary" disabled>立即自动重连</button>
+    <button id="clearConfigBtn" type="button" class="danger" disabled>清除本地配置</button>
+  </div>
+  <div id="configStatus" class="status" role="status" hidden></div>
 </section>
 
 <section class="restart-section" aria-label="容器重启与重新登录">
@@ -148,13 +187,19 @@ const socksAddress = document.getElementById('socksAddress');
 const socksPort = document.getElementById('socksPort');
 const socksAuth = document.getElementById('socksAuth');
 const socksScope = document.getElementById('socksScope');
+const reconnectBanner = document.getElementById('reconnectBanner');
 const tabPassword = document.getElementById('tabPassword');
 const tabDingTalk = document.getElementById('tabDingTalk');
 const panelPassword = document.getElementById('panelPassword');
 const panelDingTalk = document.getElementById('panelDingTalk');
+const useSavedRow = document.getElementById('useSavedRow');
+const useSavedCreds = document.getElementById('useSavedCreds');
+const useSavedLabel = document.getElementById('useSavedLabel');
 const usernameInput = document.getElementById('username');
 const domainInput = document.getElementById('domain');
 const passwordInput = document.getElementById('password');
+const saveOnLoginRow = document.getElementById('saveOnLoginRow');
+const saveCredsOnLogin = document.getElementById('saveCredsOnLogin');
 const captchaStage = document.getElementById('captchaStage');
 const captchaImg = document.getElementById('captchaImg');
 const pwdStatus = document.getElementById('pwdStatus');
@@ -165,6 +210,13 @@ const submitPwdBtn = document.getElementById('submitPassword');
 const qrImg = document.getElementById('qr');
 const qrStatus = document.getElementById('qrStatus');
 const refreshQrBtn = document.getElementById('refreshQr');
+const reconnectBadge = document.getElementById('reconnectBadge');
+const configSummary = document.getElementById('configSummary');
+const autoReconnectToggle = document.getElementById('autoReconnectToggle');
+const saveConfigBtn = document.getElementById('saveConfigBtn');
+const reconnectNowBtn = document.getElementById('reconnectNowBtn');
+const clearConfigBtn = document.getElementById('clearConfigBtn');
+const configStatus = document.getElementById('configStatus');
 const restartBtn = document.getElementById('restartContainer');
 const restartConfirm = document.getElementById('restartConfirm');
 const confirmRestartBtn = document.getElementById('confirmRestart');
@@ -173,6 +225,7 @@ const restartStatus = document.getElementById('restartStatus');
 
 let mode = 'password';
 let pending = false;
+let configPending = false;
 let connected = false;
 let waitingForRestart = false;
 let restartConfirmOpen = false;
@@ -185,6 +238,9 @@ let pollTimer = null;
 let pollInFlight = false;
 let captcha = null;
 let points = [];
+let savedConfig = null;
+let reconnectInfo = null;
+let userOverrodeSavedToggle = false;
 const DEFAULT_PWD_HINT = '点击“获取 / 刷新验证码”从服务器官方客户端加载图形验证码，再依次点选提交。';
 
 function isConnectedStatus(status) {
@@ -253,9 +309,108 @@ function renderMarkers() {
   submitPwdBtn.disabled = pending || points.length === 0;
 }
 
+function applySavedConfigAndReconnect(nextSavedConfig, nextReconnect) {
+  if (nextSavedConfig !== undefined) {
+    const hadConfig = Boolean(savedConfig && savedConfig.configured);
+    savedConfig = nextSavedConfig;
+    const configured = Boolean(savedConfig && savedConfig.configured);
+    if (configured) {
+      const displayAccount = (savedConfig.usernameMasked || '***') + '@' + (savedConfig.domain || 'ShenLan');
+      useSavedRow.hidden = false;
+      useSavedLabel.textContent = '使用本地保存的账号密码（' + displayAccount + '，无需重新输入）';
+      if (!userOverrodeSavedToggle && (!hadConfig || (!usernameInput.value && !passwordInput.value))) {
+        useSavedCreds.checked = true;
+      }
+      if (!configPending) {
+        autoReconnectToggle.checked = Boolean(savedConfig.autoReconnect);
+      }
+      configSummary.textContent = '已保存本地配置：账号 ' + displayAccount + ' · 密码已保存（0600 权限）· 断开自动重连：' + (savedConfig.autoReconnect ? '已开启' : '已关闭');
+    } else {
+      useSavedRow.hidden = true;
+      useSavedCreds.checked = false;
+      userOverrodeSavedToggle = false;
+      configSummary.textContent = '尚未保存本地账号密码配置。在上方填写账号密码后可保存到本地配置文件（仅服务器端 0600 权限存储），客户端断开后将自动尝试重连。';
+    }
+  }
+  if (nextReconnect !== undefined) {
+    reconnectInfo = nextReconnect;
+  }
+
+  const configured = Boolean(savedConfig && savedConfig.configured);
+  const rc = reconnectInfo || { enabled: false, state: 'disabled' };
+  const state = rc.state || 'disabled';
+  const countSuffix = rc.reconnectCount > 0 ? '（已自动重连 ' + rc.reconnectCount + ' 次）' : '';
+
+  if (!configured) {
+    reconnectBadge.textContent = '未配置';
+    reconnectBadge.className = 'badge';
+  } else if (state === 'reconnecting') {
+    reconnectBadge.textContent = '自动重连中';
+    reconnectBadge.className = 'badge restarting';
+  } else if (state === 'captcha_required') {
+    reconnectBadge.textContent = '需点选验证码';
+    reconnectBadge.className = 'badge restarting';
+  } else if (state === 'auth_failed') {
+    reconnectBadge.textContent = '认证失败已暂停';
+    reconnectBadge.className = 'badge';
+  } else if (state === 'waiting_retry') {
+    reconnectBadge.textContent = '等待重试';
+    reconnectBadge.className = 'badge restarting';
+  } else if (rc.enabled) {
+    reconnectBadge.textContent = '自动重连已开启';
+    reconnectBadge.className = 'badge online';
+  } else {
+    reconnectBadge.textContent = '自动重连已关闭';
+    reconnectBadge.className = 'badge';
+  }
+
+  if (waitingForRestart) {
+    reconnectBanner.hidden = true;
+    return;
+  }
+
+  if (state === 'reconnecting') {
+    reconnectBanner.textContent = '检测到连接断开，正在使用本地保存的账号密码自动重连…';
+    reconnectBanner.className = 'reconnect-banner warn';
+    reconnectBanner.hidden = false;
+  } else if (state === 'captcha_required' && !connected) {
+    reconnectBanner.textContent = (rc.lastError || '自动重连时学校要求图形验证码') + '。已加载本地保存的账号密码，点击下方“获取 / 刷新验证码”点选即可完成重连。';
+    reconnectBanner.className = 'reconnect-banner warn';
+    reconnectBanner.hidden = false;
+  } else if (state === 'auth_failed' && !connected) {
+    reconnectBanner.textContent = '自动重连已暂停（防止锁定账号）：' + (rc.lastError || '账号或密码认证失败') + '。请更新上方账号密码并重新保存本地配置。';
+    reconnectBanner.className = 'reconnect-banner err';
+    reconnectBanner.hidden = false;
+  } else if (state === 'waiting_retry' && !connected) {
+    const remainSec = rc.nextRetryAt ? Math.max(1, Math.ceil((rc.nextRetryAt - Date.now()) / 1000)) : null;
+    reconnectBanner.textContent = (rc.lastError || '自动重连暂时失败') + (remainSec ? ('，将在约 ' + remainSec + ' 秒后自动重试…') : '，正在等待重试…');
+    reconnectBanner.className = 'reconnect-banner warn';
+    reconnectBanner.hidden = false;
+  } else if (connected && rc.enabled) {
+    reconnectBanner.textContent = '断开自动重连已启用' + countSuffix + '：如 VPN 连接意外断开，容器将自动使用本地保存的账号密码重连。';
+    reconnectBanner.className = 'reconnect-banner ok';
+    reconnectBanner.hidden = false;
+  } else {
+    reconnectBanner.hidden = true;
+  }
+}
+
 function syncControls() {
-  loadCaptchaBtn.disabled = pending || connected || waitingForRestart;
-  refreshQrBtn.disabled = pending || connected || waitingForRestart;
+  const configured = Boolean(savedConfig && savedConfig.configured);
+  const usingSaved = configured && useSavedCreds.checked;
+  const rcReconnecting = Boolean(reconnectInfo && reconnectInfo.state === 'reconnecting');
+
+  usernameInput.disabled = usingSaved || waitingForRestart;
+  domainInput.disabled = usingSaved || waitingForRestart;
+  passwordInput.disabled = usingSaved || waitingForRestart;
+  saveOnLoginRow.hidden = usingSaved;
+
+  loadCaptchaBtn.disabled = pending || connected || waitingForRestart || rcReconnecting;
+  refreshQrBtn.disabled = pending || connected || waitingForRestart || rcReconnecting;
+  saveConfigBtn.disabled = configPending || waitingForRestart;
+  autoReconnectToggle.disabled = configPending || waitingForRestart;
+  reconnectNowBtn.disabled = configPending || pending || connected || waitingForRestart || !configured || rcReconnecting;
+  clearConfigBtn.disabled = configPending || waitingForRestart || !configured;
   restartBtn.disabled = waitingForRestart;
   confirmRestartBtn.disabled = waitingForRestart;
   cancelRestartBtn.disabled = waitingForRestart;
@@ -373,6 +528,7 @@ async function pollStatus() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '读取状态失败');
     if (data.restarting) {
+      applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
       if (!waitingForRestart) {
         enterRestartingState(data.instanceId, '容器正在重启，正在等待登录服务恢复…');
       } else {
@@ -398,9 +554,12 @@ async function pollStatus() {
       currentInstanceId = data.instanceId || null;
       if (isConnectedStatus(data.status)) {
         applyConnectedState(data.status, data.socks5);
+        applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+        syncControls();
         setBox(restartStatus, '容器已重启完成。', 'ok');
         restartStatus.hidden = false;
       } else {
+        applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
         applyLoggedOutState(data, true);
       }
       return;
@@ -409,8 +568,11 @@ async function pollStatus() {
     if (isConnectedStatus(data.status)) {
       lastNetworkError = false;
       applyConnectedState(data.status, data.socks5);
+      applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+      syncControls();
       return;
     }
+    applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
     applyLoggedOutState(data, false);
     lastNetworkError = false;
   } catch (error) {
@@ -470,10 +632,11 @@ async function fetchCaptcha() {
 
 async function submitPasswordLogin() {
   if (pending || !captcha || connected || waitingForRestart) return;
+  const usingSaved = Boolean(savedConfig && savedConfig.configured && useSavedCreds.checked);
   const username = usernameInput.value.trim();
   const domain = domainInput.value.trim();
   const password = passwordInput.value;
-  if (!username || !password) {
+  if (!usingSaved && (!username || !password)) {
     setBox(pwdStatus, '请先填写账号和密码。', 'err');
     return;
   }
@@ -485,18 +648,25 @@ async function submitPasswordLogin() {
   syncControls();
   setBox(pwdStatus, '正在向服务器官方客户端提交密码与验证码…');
   try {
+    const requestBody = {
+      challenge: captcha.challenge,
+      width: captcha.width,
+      height: captcha.height,
+      coordinates: points,
+    };
+    if (usingSaved) {
+      requestBody.useSavedCredentials = true;
+    } else {
+      requestBody.username = username;
+      requestBody.domain = domain;
+      requestBody.password = password;
+      requestBody.saveCredentials = Boolean(saveCredsOnLogin.checked);
+      requestBody.autoReconnect = Boolean(autoReconnectToggle.checked);
+    }
     const response = await fetch('/password/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username,
-        domain,
-        password,
-        challenge: captcha.challenge,
-        width: captcha.width,
-        height: captcha.height,
-        coordinates: points,
-      }),
+      body: JSON.stringify(requestBody),
     });
     const data = await response.json();
     captcha = null;
@@ -508,10 +678,14 @@ async function submitPasswordLogin() {
     }
     if (data.instanceId) currentInstanceId = data.instanceId;
     if (data.status) setBadge(data.status);
+    if (data.savedConfig !== undefined || data.reconnect !== undefined) {
+      applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+    }
     if (response.ok && data.ok) {
       passwordInput.value = '';
       if (isConnectedStatus(data.status)) {
         applyConnectedState(data.status, data.socks5, '连接成功，客户端状态：' + (data.status || 'online'));
+        applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
       } else {
         setBox(pwdStatus, '密码与验证码校验成功，正在等待官方客户端完成连接…', 'ok');
         scheduleNextPoll(800);
@@ -523,6 +697,129 @@ async function submitPasswordLogin() {
     setBox(pwdStatus, error.message, 'err');
   } finally {
     pending = false;
+    syncControls();
+  }
+}
+
+async function saveLocalConfig({ toggleOnly = false } = {}) {
+  if (configPending || waitingForRestart) return;
+  const configured = Boolean(savedConfig && savedConfig.configured);
+  const username = usernameInput.value.trim();
+  const domain = domainInput.value.trim();
+  const password = passwordInput.value;
+  const autoReconnect = Boolean(autoReconnectToggle.checked);
+
+  if (!toggleOnly && !configured && (!username || !password)) {
+    setBox(configStatus, '请先在上方填写账号和密码，再保存到本地配置。', 'err');
+    configStatus.hidden = false;
+    return;
+  }
+  const body = { autoReconnect };
+  if (!toggleOnly) {
+    if (username) body.username = username;
+    if (domain) body.domain = domain;
+    if (password) body.password = password;
+  }
+  configPending = true;
+  syncControls();
+  setBox(configStatus, '正在保存本地配置…');
+  configStatus.hidden = false;
+  try {
+    const response = await fetch('/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
+      return;
+    }
+    if (!response.ok || !data.ok) throw new Error(data.error || '保存本地配置失败');
+    if (!toggleOnly) {
+      passwordInput.value = '';
+      userOverrodeSavedToggle = false;
+    }
+    applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+    setBox(configStatus, data.message || '本地配置已保存。', 'ok');
+    configStatus.hidden = false;
+    scheduleNextPoll(1000);
+  } catch (error) {
+    setBox(configStatus, error.message || '保存本地配置失败', 'err');
+    configStatus.hidden = false;
+  } finally {
+    configPending = false;
+    syncControls();
+  }
+}
+
+async function clearLocalConfig() {
+  if (configPending || waitingForRestart) return;
+  configPending = true;
+  syncControls();
+  setBox(configStatus, '正在清除本地保存的账号密码配置…');
+  configStatus.hidden = false;
+  try {
+    const response = await fetch('/config', { method: 'DELETE' });
+    const data = await response.json();
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
+      return;
+    }
+    if (!response.ok || !data.ok) throw new Error(data.error || '清除本地配置失败');
+    applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+    setBox(configStatus, data.message || '已清除本地配置。', 'ok');
+    configStatus.hidden = false;
+  } catch (error) {
+    setBox(configStatus, error.message || '清除本地配置失败', 'err');
+    configStatus.hidden = false;
+  } finally {
+    configPending = false;
+    syncControls();
+  }
+}
+
+async function triggerManualReconnect() {
+  if (configPending || pending || connected || waitingForRestart) return;
+  configPending = true;
+  syncControls();
+  setBox(configStatus, '正在使用本地保存的账号密码尝试自动重连…', 'warn');
+  configStatus.hidden = false;
+  try {
+    const response = await fetch('/reconnect', { method: 'POST' });
+    const data = await response.json();
+    if (data.restarting) {
+      enterRestartingState(data.instanceId, data.error || '容器正在重启，正在等待登录服务恢复…');
+      return;
+    }
+    if (data.status) setBadge(data.status);
+    applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+    if (response.ok && data.ok) {
+      if (isConnectedStatus(data.status)) {
+        applyConnectedState(data.status, data.socks5, data.message || '自动重连成功');
+        applySavedConfigAndReconnect(data.savedConfig, data.reconnect);
+      }
+      setBox(configStatus, data.message || '自动重连成功。', 'ok');
+      configStatus.hidden = false;
+      return;
+    }
+    if (data.captchaRequired) {
+      setBox(configStatus, data.error || '学校服务端要求图形验证码，正在为您加载验证码…', 'warn');
+      configStatus.hidden = false;
+      if (mode !== 'password') setMode('password');
+      useSavedCreds.checked = true;
+      configPending = false;
+      syncControls();
+      await fetchCaptcha();
+      return;
+    }
+    setBox(configStatus, data.error || '自动重连失败，请检查配置或重试。', 'err');
+    configStatus.hidden = false;
+  } catch (error) {
+    setBox(configStatus, error.message || '自动重连请求失败', 'err');
+    configStatus.hidden = false;
+  } finally {
+    configPending = false;
     syncControls();
   }
 }
@@ -594,6 +891,18 @@ captchaImg.addEventListener('click', event => {
 
 tabPassword.addEventListener('click', () => setMode('password'));
 tabDingTalk.addEventListener('click', () => setMode('dingtalk'));
+useSavedCreds.addEventListener('change', () => {
+  userOverrodeSavedToggle = true;
+  syncControls();
+});
+autoReconnectToggle.addEventListener('change', () => {
+  if (savedConfig && savedConfig.configured) {
+    saveLocalConfig({ toggleOnly: true });
+  }
+});
+saveConfigBtn.addEventListener('click', () => saveLocalConfig({ toggleOnly: false }));
+reconnectNowBtn.addEventListener('click', triggerManualReconnect);
+clearConfigBtn.addEventListener('click', clearLocalConfig);
 loadCaptchaBtn.addEventListener('click', fetchCaptcha);
 undoBtn.addEventListener('click', () => { points.pop(); renderMarkers(); });
 clearBtn.addEventListener('click', () => { points = []; renderMarkers(); });

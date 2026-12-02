@@ -11,6 +11,9 @@ const CAPTCHA_TTL_MS = 300000;
 const RESTART_DELAY_MS = 300;
 const LOGIN_BODY_MAX_BYTES = 16384;
 const DEFAULT_DOMAIN = 'ShenLan';
+const DEFAULT_CONFIG_PATH = '/root/.atrust-web/credentials.json';
+const DEFAULT_RECONNECT_INTERVAL_MS = 15000;
+const DEFAULT_RECONNECT_MAX_BACKOFF_MS = 300000;
 const TRUSTED_CAPTCHA_HOSTS = ['vpn.hziee.edu.cn', '127.0.0.1', 'localhost.sangfor.com.cn'];
 
 function parsePorts(raw) {
@@ -36,6 +39,36 @@ function parseSocksPort(raw) {
 }
 
 const SOCKS_PORT = parseSocksPort(process.env.ATRUST_SOCKS_PORT || process.env.SOCKS_PORT);
+
+function parseAutoReconnectEnabled(raw) {
+  if (raw === undefined || raw === null || raw === '') return true;
+  const normalized = String(raw).trim().toLowerCase();
+  return !['0', 'false', 'no', 'off'].includes(normalized);
+}
+
+const AUTO_RECONNECT_ENABLED = parseAutoReconnectEnabled(process.env.ATRUST_AUTO_RECONNECT);
+
+function parseReconnectIntervalMs(raw) {
+  const seconds = Number(raw);
+  if (Number.isInteger(seconds) && seconds >= 5 && seconds <= 3600) {
+    return seconds * 1000;
+  }
+  return DEFAULT_RECONNECT_INTERVAL_MS;
+}
+
+const RECONNECT_INTERVAL_MS = parseReconnectIntervalMs(process.env.ATRUST_RECONNECT_INTERVAL);
+
+function resolveConfigPath(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed && !trimmed.includes('\0')) {
+      return path.resolve(trimmed);
+    }
+  }
+  return DEFAULT_CONFIG_PATH;
+}
+
+const CONFIG_PATH = resolveConfigPath(process.env.ATRUST_CONFIG_PATH);
 
 function buildSocks5Info(port = SOCKS_PORT) {
   const validPort = parseSocksPort(port);
@@ -126,6 +159,10 @@ function isLoggedIn(status) {
   return status === 'online' || status === 'login';
 }
 
+function isTransitionalStatus(status) {
+  return status === 'logining' || status === 'connecting' || status === 'reconnecting';
+}
+
 function authorized(headers, publicPorts = DEFAULT_PUBLIC_PORTS) {
   if (!headers || !allowedHost(headers.host, publicPorts)) return false;
   if (headers.origin && headers.origin !== 'http://' + headers.host && headers.origin !== 'https://' + headers.host) {
@@ -149,22 +186,11 @@ function sanitizeMessage(value, secrets = []) {
   return cleaned.slice(0, 350);
 }
 
-function validatePasswordLogin(payload, activeCaptcha, now = Date.now()) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { ok: false, status: 400, error: '提交内容必须为 JSON 对象' };
-  }
-  if (!activeCaptcha || typeof payload.challenge !== 'string' || payload.challenge !== activeCaptcha.challenge
-      || (now - activeCaptcha.createdAt) > CAPTCHA_TTL_MS) {
-    return { ok: false, status: 409, error: '验证码已过期或已使用，请重新获取验证码' };
-  }
-  const rawUsername = typeof payload.username === 'string' ? payload.username.trim() : '';
+function normalizeAccount(rawUsernameInput, rawDomainInput) {
+  const rawUsername = typeof rawUsernameInput === 'string' ? rawUsernameInput.trim() : '';
   if (!rawUsername || rawUsername.length > 256 || /[\r\n\0]/.test(rawUsername)) {
     return { ok: false, status: 400, error: '请输入有效的账号' };
   }
-  if (typeof payload.password !== 'string' || !payload.password || payload.password.length > 512 || payload.password.includes('\0')) {
-    return { ok: false, status: 400, error: '请输入有效的密码' };
-  }
-  let account;
   if (rawUsername.includes('@')) {
     const atIndex = rawUsername.lastIndexOf('@');
     const localPart = rawUsername.slice(0, atIndex);
@@ -172,13 +198,266 @@ function validatePasswordLogin(payload, activeCaptcha, now = Date.now()) {
     if (!localPart || !/^[A-Za-z0-9._-]{1,64}$/.test(domainPart)) {
       return { ok: false, status: 400, error: '账号中的登录域格式无效' };
     }
-    account = rawUsername;
-  } else {
-    const domain = payload.domain === undefined || payload.domain === '' ? DEFAULT_DOMAIN : payload.domain;
-    if (typeof domain !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(domain)) {
-      return { ok: false, status: 400, error: '登录域格式无效' };
+    return { ok: true, username: localPart, domain: domainPart, account: localPart + '@' + domainPart };
+  }
+  const domainRaw = rawDomainInput === undefined || rawDomainInput === null || rawDomainInput === ''
+    ? DEFAULT_DOMAIN
+    : (typeof rawDomainInput === 'string' ? rawDomainInput.trim() : rawDomainInput);
+  const domain = domainRaw === '' ? DEFAULT_DOMAIN : domainRaw;
+  if (typeof domain !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(domain)) {
+    return { ok: false, status: 400, error: '登录域格式无效' };
+  }
+  return { ok: true, username: rawUsername, domain, account: rawUsername + '@' + domain };
+}
+
+function validatePassword(rawPassword) {
+  if (typeof rawPassword !== 'string' || !rawPassword || rawPassword.length > 512 || rawPassword.includes('\0')) {
+    return { ok: false, status: 400, error: '请输入有效的密码' };
+  }
+  return { ok: true, password: rawPassword };
+}
+
+function maskUsername(username) {
+  if (typeof username !== 'string' || !username) return null;
+  const chars = Array.from(username);
+  if (chars.length <= 2) return '***';
+  if (chars.length <= 4) return chars[0] + '***' + chars[chars.length - 1];
+  if (chars.length <= 6) return chars.slice(0, 2).join('') + '***' + chars[chars.length - 1];
+  return chars.slice(0, 2).join('') + '****' + chars.slice(-2).join('');
+}
+
+function credentialDigest(record) {
+  if (!record || !record.account || !record.password) return null;
+  return crypto
+    .createHash('sha256')
+    .update(record.account + '\0' + record.password + '\0' + String(Boolean(record.autoReconnect)))
+    .digest('hex');
+}
+
+function parseCredentialRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const accountChecked = normalizeAccount(raw.username, raw.domain);
+  if (!accountChecked.ok) return null;
+  const passwordChecked = validatePassword(raw.password);
+  if (!passwordChecked.ok) return null;
+  return {
+    username: accountChecked.username,
+    domain: accountChecked.domain,
+    account: accountChecked.account,
+    password: passwordChecked.password,
+    autoReconnect: raw.autoReconnect !== false,
+    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : null,
+  };
+}
+
+function toPublicConfigSummary(record) {
+  return {
+    configured: Boolean(record),
+    usernameMasked: record ? maskUsername(record.username) : null,
+    domain: record ? record.domain : DEFAULT_DOMAIN,
+    hasPassword: Boolean(record && record.password),
+    autoReconnect: record ? Boolean(record.autoReconnect) : false,
+    updatedAt: record ? (record.updatedAt || null) : null,
+  };
+}
+
+function createCredentialStore(configPath = CONFIG_PATH) {
+  const targetPath = resolveConfigPath(configPath);
+  return {
+    path: targetPath,
+    load() {
+      let rawText;
+      try {
+        rawText = fs.readFileSync(targetPath, 'utf8');
+      } catch (error) {
+        if (error && error.code === 'ENOENT') return null;
+        console.error('[aTrust Web] Failed to read local credential config:', sanitizeMessage(error && error.message));
+        return null;
+      }
+      try {
+        const parsed = JSON.parse(rawText);
+        const record = parseCredentialRecord(parsed);
+        if (!record) {
+          console.error('[aTrust Web] Ignoring invalid local credential config');
+          return null;
+        }
+        return record;
+      } catch (_) {
+        console.error('[aTrust Web] Ignoring malformed local credential config');
+        return null;
+      }
+    },
+    save(input) {
+      const accountChecked = normalizeAccount(input && input.username, input && input.domain);
+      if (!accountChecked.ok) {
+        const err = new Error(accountChecked.error);
+        err.status = accountChecked.status;
+        throw err;
+      }
+      const passwordChecked = validatePassword(input && input.password);
+      if (!passwordChecked.ok) {
+        const err = new Error(passwordChecked.error);
+        err.status = passwordChecked.status;
+        throw err;
+      }
+      const record = {
+        username: accountChecked.username,
+        domain: accountChecked.domain,
+        account: accountChecked.account,
+        password: passwordChecked.password,
+        autoReconnect: input && input.autoReconnect !== undefined ? Boolean(input.autoReconnect) : true,
+        updatedAt: new Date().toISOString(),
+      };
+      const dir = path.dirname(targetPath);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(dir, 0o700);
+      } catch (_) {
+      }
+      const tmpPath = path.join(
+        dir,
+        '.' + path.basename(targetPath) + '.tmp-' + process.pid + '-' + crypto.randomBytes(6).toString('hex'),
+      );
+      const serialized = JSON.stringify({
+        username: record.username,
+        domain: record.domain,
+        password: record.password,
+        autoReconnect: record.autoReconnect,
+        updatedAt: record.updatedAt,
+      }, null, 2) + '\n';
+      try {
+        fs.writeFileSync(tmpPath, serialized, { mode: 0o600, encoding: 'utf8' });
+        fs.chmodSync(tmpPath, 0o600);
+        fs.renameSync(tmpPath, targetPath);
+        fs.chmodSync(targetPath, 0o600);
+      } catch (error) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        throw error;
+      }
+      return record;
+    },
+    clear() {
+      try {
+        fs.unlinkSync(targetPath);
+      } catch (error) {
+        if (!error || error.code !== 'ENOENT') throw error;
+      }
+    },
+    toPublicSummary(record = undefined) {
+      return toPublicConfigSummary(record === undefined ? this.load() : record);
+    },
+  };
+}
+
+function createMemoryCredentialStore(initialRecord = null) {
+  let stored = initialRecord ? parseCredentialRecord(initialRecord) : null;
+  return {
+    path: null,
+    load() {
+      return stored ? Object.assign({}, stored) : null;
+    },
+    save(input) {
+      const accountChecked = normalizeAccount(input && input.username, input && input.domain);
+      if (!accountChecked.ok) {
+        const err = new Error(accountChecked.error);
+        err.status = accountChecked.status;
+        throw err;
+      }
+      const passwordChecked = validatePassword(input && input.password);
+      if (!passwordChecked.ok) {
+        const err = new Error(passwordChecked.error);
+        err.status = passwordChecked.status;
+        throw err;
+      }
+      stored = {
+        username: accountChecked.username,
+        domain: accountChecked.domain,
+        account: accountChecked.account,
+        password: passwordChecked.password,
+        autoReconnect: input && input.autoReconnect !== undefined ? Boolean(input.autoReconnect) : true,
+        updatedAt: new Date().toISOString(),
+      };
+      return Object.assign({}, stored);
+    },
+    clear() {
+      stored = null;
+    },
+    toPublicSummary(record = undefined) {
+      return toPublicConfigSummary(record === undefined ? this.load() : record);
+    },
+  };
+}
+
+function classifyAutoLoginResult(authResult, secrets = []) {
+  const safeMessage = sanitizeMessage(authResult && authResult.message, secrets);
+  if (authResult && authResult.code === 0) {
+    return { outcome: 'success', message: safeMessage || '自动重连成功' };
+  }
+  const code = authResult && authResult.code !== undefined && authResult.code !== null ? Number(authResult.code) : null;
+  const graphRequired = Boolean(
+    (authResult && (authResult.graphCheckCodeEnable === 1 || authResult.graphCheckCodeEnable === '1' || authResult.graphCheckCodeEnable === true))
+    || code === 75500000
+    || /captcha|check\s*code|characters\s+has\s+expired|图形验证码|验证码/i.test(safeMessage)
+  );
+  if (graphRequired) {
+    return {
+      outcome: 'captcha_required',
+      message: safeMessage || '学校服务端要求图形验证码，请在登录网页点选验证码完成重连',
+    };
+  }
+  const transient = Boolean(
+    code === 75500002
+    || /会话无效|session|timeout|timed out|network|econn|socket|fetch|未找到官方客户端|窗口已失效/i.test(safeMessage)
+    || code === null
+    || Number.isNaN(code)
+  );
+  if (transient) {
+    return {
+      outcome: 'transient',
+      message: safeMessage || '自动重连暂时失败，将稍后自动重试',
+    };
+  }
+  return {
+    outcome: 'auth_failed',
+    message: safeMessage || '账号或密码认证失败，请更新本地配置后重试',
+  };
+}
+
+function validatePasswordLogin(payload, activeCaptcha, nowOrOptions = Date.now()) {
+  const now = typeof nowOrOptions === 'number'
+    ? nowOrOptions
+    : (nowOrOptions && typeof nowOrOptions.now === 'number' ? nowOrOptions.now : Date.now());
+  const savedCredentials = nowOrOptions && typeof nowOrOptions === 'object' ? nowOrOptions.savedCredentials : null;
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, status: 400, error: '提交内容必须为 JSON 对象' };
+  }
+  if (!activeCaptcha || typeof payload.challenge !== 'string' || payload.challenge !== activeCaptcha.challenge
+      || (now - activeCaptcha.createdAt) > CAPTCHA_TTL_MS) {
+    return { ok: false, status: 409, error: '验证码已过期或已使用，请重新获取验证码' };
+  }
+  const useSavedCredentials = Boolean(payload.useSavedCredentials);
+  let account;
+  let username;
+  let domain;
+  let password;
+  if (useSavedCredentials) {
+    if (!savedCredentials) {
+      return { ok: false, status: 400, error: '尚未保存本地账号密码配置，请先输入账号密码' };
     }
-    account = rawUsername + '@' + domain;
+    account = savedCredentials.account;
+    username = savedCredentials.username;
+    domain = savedCredentials.domain;
+    password = savedCredentials.password;
+  } else {
+    const accountChecked = normalizeAccount(payload.username, payload.domain);
+    if (!accountChecked.ok) return accountChecked;
+    const passwordChecked = validatePassword(payload.password);
+    if (!passwordChecked.ok) return passwordChecked;
+    account = accountChecked.account;
+    username = accountChecked.username;
+    domain = accountChecked.domain;
+    password = passwordChecked.password;
   }
   if (!Number.isInteger(payload.width) || !Number.isInteger(payload.height)
       || payload.width !== activeCaptcha.width || payload.height !== activeCaptcha.height) {
@@ -197,8 +476,12 @@ function validatePasswordLogin(payload, activeCaptcha, now = Date.now()) {
   return {
     ok: true,
     account,
-    username: rawUsername,
-    password: payload.password,
+    username,
+    domain,
+    password,
+    useSavedCredentials,
+    saveCredentials: Boolean(payload.saveCredentials),
+    autoReconnect: payload.autoReconnect !== false,
     answer: { coordinates: points, width: payload.width, height: payload.height },
   };
 }
@@ -516,24 +799,120 @@ function createServer(options) {
     htmlPath = path.join(__dirname, 'atrust_qr.html'),
     restartDelayMs = RESTART_DELAY_MS,
     instanceId = crypto.randomBytes(8).toString('hex'),
+    configPath = null,
+    credentialStore = configPath ? createCredentialStore(configPath) : createMemoryCredentialStore(),
+    autoReconnectEnabled = AUTO_RECONNECT_ENABLED,
+    reconnectIntervalMs = RECONNECT_INTERVAL_MS,
+    reconnectMaxBackoffMs = DEFAULT_RECONNECT_MAX_BACKOFF_MS,
+    reconnectInitialDelayMs = 0,
+    monitorEnabled = typeof options.autoReconnect === 'function',
     getLoginStatus,
     readDingTalk,
     fetchCaptcha,
     submitPassword,
+    autoReconnect = null,
     restartContainer = () => defaultRestartContainer(),
   } = options;
   const socks5Info = buildSocks5Info(socksPort);
+  const checkIntervalMs = Math.max(20, Number(reconnectIntervalMs) || DEFAULT_RECONNECT_INTERVAL_MS);
+  const maxBackoffMs = Math.max(checkIntervalMs, Number(reconnectMaxBackoffMs) || DEFAULT_RECONNECT_MAX_BACKOFF_MS);
   let busy = false;
   let activeCaptcha = null;
   let restarting = false;
   let restartTriggered = false;
   let restartTimer = null;
   let restartDeadline = 0;
+  let reconnectTimer = null;
+  let reconnectInitTimer = null;
+  let reconnectInFlight = false;
+  let pausedConfigDigest = null;
+  let closed = false;
+
+  const reconnectState = {
+    state: 'disabled',
+    reconnectCount: 0,
+    consecutiveFailures: 0,
+    lastAttemptAt: null,
+    lastReconnectAt: null,
+    nextRetryAt: null,
+    lastError: null,
+  };
+
+  function getReconnectSnapshot(savedRecord = undefined) {
+    const record = savedRecord === undefined ? credentialStore.load() : savedRecord;
+    const enabled = Boolean(autoReconnectEnabled && record && record.autoReconnect);
+    let state = reconnectState.state;
+    if (!enabled && state !== 'reconnecting') {
+      state = 'disabled';
+    } else if (enabled && state === 'disabled') {
+      state = 'idle';
+    }
+    return {
+      enabled,
+      globalEnabled: Boolean(autoReconnectEnabled),
+      state,
+      reconnectCount: reconnectState.reconnectCount,
+      consecutiveFailures: reconnectState.consecutiveFailures,
+      lastAttemptAt: reconnectState.lastAttemptAt,
+      lastReconnectAt: reconnectState.lastReconnectAt,
+      nextRetryAt: reconnectState.nextRetryAt,
+      lastError: reconnectState.lastError,
+      intervalSeconds: Math.round(checkIntervalMs / 1000),
+    };
+  }
+
+  function resetReconnectPause({ clearError = true, record = undefined } = {}) {
+    pausedConfigDigest = null;
+    reconnectState.consecutiveFailures = 0;
+    reconnectState.nextRetryAt = null;
+    if (clearError) reconnectState.lastError = null;
+    const current = record === undefined ? credentialStore.load() : record;
+    reconnectState.state = (autoReconnectEnabled && current && current.autoReconnect) ? 'idle' : 'disabled';
+  }
+
+  function syncReconnectWithStatus(status, savedRecord = undefined) {
+    const record = savedRecord === undefined ? credentialStore.load() : savedRecord;
+    const enabled = Boolean(autoReconnectEnabled && record && record.autoReconnect);
+    if (isLoggedIn(status)) {
+      if (reconnectState.state !== 'reconnecting') {
+        pausedConfigDigest = null;
+        reconnectState.consecutiveFailures = 0;
+        reconnectState.nextRetryAt = null;
+        reconnectState.lastError = null;
+        reconnectState.state = enabled ? 'idle' : 'disabled';
+      }
+      return;
+    }
+    if (!enabled) {
+      if (reconnectState.state !== 'reconnecting') {
+        pausedConfigDigest = null;
+        reconnectState.nextRetryAt = null;
+        reconnectState.state = 'disabled';
+      }
+      return;
+    }
+    const digest = credentialDigest(record);
+    if (pausedConfigDigest && digest && digest !== pausedConfigDigest) {
+      resetReconnectPause({ clearError: true, record });
+      return;
+    }
+    if (reconnectState.state === 'disabled') {
+      reconnectState.state = 'idle';
+    }
+  }
 
   function clearTimers() {
     if (restartTimer) {
       clearTimeout(restartTimer);
       restartTimer = null;
+    }
+    if (reconnectTimer) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (reconnectInitTimer) {
+      clearTimeout(reconnectInitTimer);
+      reconnectInitTimer = null;
     }
     restartDeadline = 0;
   }
@@ -565,6 +944,170 @@ function createServer(options) {
     if (typeof restartTimer.unref === 'function') restartTimer.unref();
   }
 
+  async function runReconnectAttempt({ manual = false } = {}) {
+    if (closed || restarting || typeof autoReconnect !== 'function') {
+      return { skipped: true, reason: 'unavailable' };
+    }
+    const record = credentialStore.load();
+    const status = getLoginStatus();
+    syncReconnectWithStatus(status, record);
+
+    if (isLoggedIn(status)) {
+      return { skipped: true, alreadyConnected: true, status };
+    }
+    if (isTransitionalStatus(status)) {
+      return { skipped: true, reason: 'transitional', status };
+    }
+    if (!record) {
+      reconnectState.state = 'disabled';
+      return { skipped: true, reason: 'no_config', status };
+    }
+    if (!manual && (!autoReconnectEnabled || !record.autoReconnect)) {
+      reconnectState.state = 'disabled';
+      return { skipped: true, reason: 'disabled', status };
+    }
+    const digest = credentialDigest(record);
+    if (!manual) {
+      if ((reconnectState.state === 'captcha_required' || reconnectState.state === 'auth_failed')
+          && pausedConfigDigest === digest) {
+        return { skipped: true, reason: reconnectState.state, status };
+      }
+      if (reconnectState.nextRetryAt && Date.now() < reconnectState.nextRetryAt) {
+        return { skipped: true, reason: 'backoff', status };
+      }
+    }
+    if (busy || reconnectInFlight) {
+      return { skipped: true, reason: 'busy', status };
+    }
+
+    busy = true;
+    reconnectInFlight = true;
+    activeCaptcha = null;
+    reconnectState.state = 'reconnecting';
+    reconnectState.lastAttemptAt = Date.now();
+    reconnectState.nextRetryAt = null;
+    if (manual) {
+      pausedConfigDigest = null;
+      reconnectState.lastError = null;
+    }
+    const secrets = [record.password, record.username, record.account];
+    try {
+      const authResult = await autoReconnect({
+        account: record.account,
+        username: record.username,
+        domain: record.domain,
+        password: record.password,
+        rememberPwd: true,
+        manual,
+      });
+      const classified = classifyAutoLoginResult(authResult, secrets);
+      const nextStatus = getLoginStatus();
+      if (classified.outcome === 'success' || isLoggedIn(nextStatus)) {
+        pausedConfigDigest = null;
+        reconnectState.consecutiveFailures = 0;
+        reconnectState.nextRetryAt = null;
+        reconnectState.lastError = null;
+        reconnectState.reconnectCount += 1;
+        reconnectState.lastReconnectAt = Date.now();
+        reconnectState.state = (autoReconnectEnabled && record.autoReconnect) ? 'idle' : 'disabled';
+        console.log('[aTrust Web] Auto-reconnect succeeded (status: ' + nextStatus + ')');
+        return {
+          skipped: false,
+          outcome: 'success',
+          status: nextStatus,
+          message: classified.message,
+        };
+      }
+      if (classified.outcome === 'captcha_required') {
+        pausedConfigDigest = digest;
+        reconnectState.consecutiveFailures = 0;
+        reconnectState.nextRetryAt = null;
+        reconnectState.state = 'captcha_required';
+        reconnectState.lastError = '学校服务端要求图形验证码，请在登录网页点选验证码完成重连';
+        console.log('[aTrust Web] Auto-reconnect paused: graphical captcha required');
+        return {
+          skipped: false,
+          outcome: 'captcha_required',
+          status: nextStatus,
+          message: reconnectState.lastError,
+        };
+      }
+      if (classified.outcome === 'auth_failed') {
+        pausedConfigDigest = digest;
+        reconnectState.consecutiveFailures = 0;
+        reconnectState.nextRetryAt = null;
+        reconnectState.state = 'auth_failed';
+        reconnectState.lastError = classified.message;
+        console.error('[aTrust Web] Auto-reconnect paused: credential verification failed:', classified.message);
+        return {
+          skipped: false,
+          outcome: 'auth_failed',
+          status: nextStatus,
+          message: classified.message,
+        };
+      }
+      reconnectState.consecutiveFailures += 1;
+      const backoffMs = Math.min(
+        maxBackoffMs,
+        checkIntervalMs * Math.pow(2, Math.min(reconnectState.consecutiveFailures - 1, 5)),
+      );
+      reconnectState.nextRetryAt = Date.now() + backoffMs;
+      reconnectState.state = 'waiting_retry';
+      reconnectState.lastError = classified.message;
+      console.error('[aTrust Web] Auto-reconnect transient failure; retrying in ' + Math.round(backoffMs / 1000) + 's:', classified.message);
+      return {
+        skipped: false,
+        outcome: 'transient',
+        status: nextStatus,
+        message: classified.message,
+      };
+    } catch (error) {
+      const safeErr = sanitizeMessage(error && error.message, secrets) || '自动重连发生异常，将稍后重试';
+      reconnectState.consecutiveFailures += 1;
+      const backoffMs = Math.min(
+        maxBackoffMs,
+        checkIntervalMs * Math.pow(2, Math.min(reconnectState.consecutiveFailures - 1, 5)),
+      );
+      reconnectState.nextRetryAt = Date.now() + backoffMs;
+      reconnectState.state = 'waiting_retry';
+      reconnectState.lastError = safeErr;
+      console.error('[aTrust Web] Auto-reconnect error; retrying in ' + Math.round(backoffMs / 1000) + 's:', safeErr);
+      return {
+        skipped: false,
+        outcome: 'transient',
+        status: getLoginStatus(),
+        message: safeErr,
+      };
+    } finally {
+      reconnectInFlight = false;
+      busy = false;
+    }
+  }
+
+  function scheduleImmediateReconnectCheck() {
+    if (closed || restarting || typeof autoReconnect !== 'function' || !monitorEnabled) return;
+    const timer = setTimeout(() => {
+      runReconnectAttempt({ manual: false }).catch(() => {});
+    }, 10);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  if (monitorEnabled && typeof autoReconnect === 'function') {
+    reconnectTimer = setInterval(() => {
+      runReconnectAttempt({ manual: false }).catch(() => {});
+    }, checkIntervalMs);
+    if (typeof reconnectTimer.unref === 'function') reconnectTimer.unref();
+
+    const initDelay = Math.max(0, Number(reconnectInitialDelayMs) || 0);
+    if (initDelay > 0) {
+      reconnectInitTimer = setTimeout(() => {
+        reconnectInitTimer = null;
+        runReconnectAttempt({ manual: false }).catch(() => {});
+      }, initDelay);
+      if (typeof reconnectInitTimer.unref === 'function') reconnectInitTimer.unref();
+    }
+  }
+
   const server = http.createServer(async (request, response) => {
     const headers = {
       'Cache-Control': 'no-store',
@@ -590,7 +1133,13 @@ function createServer(options) {
     const isCaptcha = pathname === '/password/captcha' && request.method === 'POST';
     const isPasswordLogin = pathname === '/password/login' && request.method === 'POST';
     const isRestart = pathname === '/restart' && request.method === 'POST';
-    if (!isStatus && !isRefresh && !isCaptcha && !isPasswordLogin && !isRestart) {
+    const isGetConfig = pathname === '/config' && request.method === 'GET';
+    const isSaveConfig = pathname === '/config' && request.method === 'POST';
+    const isDeleteConfig = pathname === '/config' && request.method === 'DELETE';
+    const isReconnect = pathname === '/reconnect' && request.method === 'POST';
+
+    if (!isStatus && !isRefresh && !isCaptcha && !isPasswordLogin && !isRestart
+        && !isGetConfig && !isSaveConfig && !isDeleteConfig && !isReconnect) {
       return send(404, { error: '接口不存在' });
     }
     if (isRestart) {
@@ -604,6 +1153,14 @@ function createServer(options) {
       }
       restarting = true;
       activeCaptcha = null;
+      if (reconnectTimer) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (reconnectInitTimer) {
+        clearTimeout(reconnectInitTimer);
+        reconnectInitTimer = null;
+      }
       response.once('finish', () => scheduleRestart(restartDelayMs));
       scheduleRestart(restartDelayMs + 1000);
       return send(202, {
@@ -616,6 +1173,7 @@ function createServer(options) {
     if (restarting) {
       if (isStatus) {
         const mode = parsedUrl.searchParams.get('mode') === 'password' ? 'password' : 'dingtalk';
+        const savedRecord = credentialStore.load();
         return send(200, {
           status: 'restarting',
           mode,
@@ -630,6 +1188,8 @@ function createServer(options) {
           captchaWidth: null,
           captchaHeight: null,
           socks5: null,
+          savedConfig: toPublicConfigSummary(savedRecord),
+          reconnect: getReconnectSnapshot(savedRecord),
         });
       }
       return send(503, {
@@ -638,55 +1198,210 @@ function createServer(options) {
         instanceId,
       }, 'application/json; charset=utf-8', { Connection: 'close' });
     }
+
+    if (isGetConfig) {
+      const savedRecord = credentialStore.load();
+      syncReconnectWithStatus(getLoginStatus(), savedRecord);
+      return send(200, {
+        ok: true,
+        instanceId,
+        savedConfig: toPublicConfigSummary(savedRecord),
+        reconnect: getReconnectSnapshot(savedRecord),
+      });
+    }
+
+    if (isSaveConfig) {
+      const contentType = String(request.headers['content-type'] || '');
+      if (!contentType.toLowerCase().startsWith('application/json')) {
+        return send(400, { ok: false, error: '请提交 JSON 格式数据' });
+      }
+      let payload;
+      try {
+        payload = await readJsonBody(request);
+      } catch (bodyError) {
+        return send(bodyError.status || 400, { ok: false, error: bodyError.error || '请求体无效' });
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return send(400, { ok: false, error: '提交内容必须为 JSON 对象' });
+      }
+      const existing = credentialStore.load();
+      const rawUsername = typeof payload.username === 'string' ? payload.username.trim() : '';
+      const rawDomain = typeof payload.domain === 'string' ? payload.domain.trim() : '';
+      const rawPassword = typeof payload.password === 'string' ? payload.password : '';
+      const autoReconnectFlag = payload.autoReconnect !== undefined
+        ? Boolean(payload.autoReconnect)
+        : (existing ? Boolean(existing.autoReconnect) : true);
+
+      const targetUsername = rawUsername || (existing ? existing.username : '');
+      const targetDomain = rawUsername && rawUsername.includes('@')
+        ? ''
+        : (rawDomain || (existing ? existing.domain : DEFAULT_DOMAIN));
+      const targetPassword = rawPassword || (existing ? existing.password : '');
+
+      try {
+        const saved = credentialStore.save({
+          username: targetUsername,
+          domain: targetDomain,
+          password: targetPassword,
+          autoReconnect: autoReconnectFlag,
+        });
+        resetReconnectPause({ clearError: true, record: saved });
+        const status = getLoginStatus();
+        syncReconnectWithStatus(status, saved);
+        if (!isLoggedIn(status) && autoReconnectEnabled && saved.autoReconnect) {
+          scheduleImmediateReconnectCheck();
+        }
+        return send(200, {
+          ok: true,
+          instanceId,
+          message: saved.autoReconnect
+            ? '已保存本地账号密码配置并开启断开自动重连'
+            : '已保存本地账号密码配置（断开自动重连已关闭）',
+          savedConfig: toPublicConfigSummary(saved),
+          reconnect: getReconnectSnapshot(saved),
+        });
+      } catch (error) {
+        const safeErr = sanitizeMessage(error && error.message, [targetPassword, targetUsername]);
+        return send(error && error.status ? error.status : 500, {
+          ok: false,
+          error: safeErr || '保存本地配置失败',
+        });
+      }
+    }
+
+    if (isDeleteConfig) {
+      try {
+        credentialStore.clear();
+        resetReconnectPause({ clearError: true, record: null });
+        return send(200, {
+          ok: true,
+          instanceId,
+          message: '已清除本地保存的账号密码配置',
+          savedConfig: toPublicConfigSummary(null),
+          reconnect: getReconnectSnapshot(null),
+        });
+      } catch (error) {
+        return send(500, { ok: false, error: '清除本地配置失败' });
+      }
+    }
+
+    if (isReconnect) {
+      if (typeof autoReconnect !== 'function') {
+        return send(501, { ok: false, error: '当前运行环境不支持自动重连' });
+      }
+      const existing = credentialStore.load();
+      if (!existing) {
+        return send(400, { ok: false, error: '尚未保存本地账号密码配置，请先保存账号密码后再重连' });
+      }
+      if (busy) {
+        return send(409, { ok: false, error: '正在操作官方客户端，请稍后重试' });
+      }
+      const result = await runReconnectAttempt({ manual: true });
+      const savedRecord = credentialStore.load();
+      const nextStatus = getLoginStatus();
+      const loggedIn = isLoggedIn(nextStatus);
+      const base = {
+        status: nextStatus,
+        loggedIn,
+        restarting: false,
+        instanceId,
+        socks5: loggedIn ? socks5Info : null,
+        savedConfig: toPublicConfigSummary(savedRecord),
+        reconnect: getReconnectSnapshot(savedRecord),
+      };
+      if (result.alreadyConnected || result.outcome === 'success') {
+        return send(200, Object.assign({
+          ok: true,
+          alreadyConnected: Boolean(result.alreadyConnected),
+          message: result.alreadyConnected ? '客户端当前已在线，无需重连' : (result.message || '自动重连成功'),
+        }, base));
+      }
+      if (result.outcome === 'captcha_required') {
+        return send(409, Object.assign({
+          ok: false,
+          captchaRequired: true,
+          error: result.message || '学校服务端要求图形验证码，请点选验证码完成重连',
+        }, base));
+      }
+      if (result.outcome === 'auth_failed') {
+        return send(400, Object.assign({
+          ok: false,
+          authFailed: true,
+          error: result.message || '账号或密码认证失败，请更新本地配置后重试',
+        }, base));
+      }
+      if (result.reason === 'busy') {
+        return send(409, Object.assign({ ok: false, error: '正在操作官方客户端，请稍后重试' }, base));
+      }
+      return send(502, Object.assign({
+        ok: false,
+        transient: true,
+        error: result.message || '自动重连暂时失败，系统将自动重试',
+      }, base));
+    }
+
+    if (isStatus) {
+      const mode = parsedUrl.searchParams.get('mode') === 'password' ? 'password' : 'dingtalk';
+      const status = getLoginStatus();
+      const savedRecord = credentialStore.load();
+      syncReconnectWithStatus(status, savedRecord);
+      const loggedIn = isLoggedIn(status);
+      if (loggedIn) activeCaptcha = null;
+      const captchaValid = Boolean(!loggedIn && activeCaptcha && (Date.now() - activeCaptcha.createdAt) <= CAPTCHA_TTL_MS);
+      const common = {
+        status,
+        mode,
+        loggedIn,
+        restarting: false,
+        instanceId,
+        image: null,
+        frames: [],
+        sources: [],
+        captchaActive: captchaValid,
+        socks5: loggedIn ? socks5Info : null,
+        savedConfig: toPublicConfigSummary(savedRecord),
+        reconnect: getReconnectSnapshot(savedRecord),
+      };
+      if (mode === 'password') {
+        return send(200, Object.assign(common, {
+          captchaChallenge: captchaValid ? activeCaptcha.challenge : null,
+          captchaWidth: captchaValid ? activeCaptcha.width : null,
+          captchaHeight: captchaValid ? activeCaptcha.height : null,
+        }));
+      }
+      if (status !== 'logout') {
+        return send(200, common);
+      }
+      if (busy) {
+        if (reconnectInFlight) {
+          return send(200, common);
+        }
+        return send(409, { error: '正在操作官方客户端，请稍后重试' });
+      }
+      busy = true;
+      try {
+        const current = await readDingTalk({ refresh: false });
+        common.image = current.image || null;
+        common.frames = current.frames || [];
+        common.sources = current.sources || [];
+        return send(200, common);
+      } catch (error) {
+        console.error('[aTrust Web]', error && error.message ? sanitizeMessage(error.message) : (error && error.name ? error.name : 'Error'));
+        return send(502, { error: '官方 aTrust 客户端交互失败，请重试或检查客户端日志' });
+      } finally {
+        busy = false;
+      }
+    }
+
     if (busy) return send(409, { error: '正在操作官方客户端，请稍后重试' });
     busy = true;
     try {
       const status = getLoginStatus();
-      if (isStatus) {
-        const mode = parsedUrl.searchParams.get('mode') === 'password' ? 'password' : 'dingtalk';
-        const loggedIn = isLoggedIn(status);
-        if (loggedIn) activeCaptcha = null;
-        const captchaValid = Boolean(!loggedIn && activeCaptcha && (Date.now() - activeCaptcha.createdAt) <= CAPTCHA_TTL_MS);
-        if (mode === 'password') {
-          return send(200, {
-            status,
-            mode,
-            loggedIn,
-            restarting: false,
-            instanceId,
-            image: null,
-            frames: [],
-            sources: [],
-            captchaActive: captchaValid,
-            captchaChallenge: captchaValid ? activeCaptcha.challenge : null,
-            captchaWidth: captchaValid ? activeCaptcha.width : null,
-            captchaHeight: captchaValid ? activeCaptcha.height : null,
-            socks5: loggedIn ? socks5Info : null,
-          });
-        }
-        const result = {
-          status,
-          mode,
-          loggedIn,
-          restarting: false,
-          instanceId,
-          image: null,
-          frames: [],
-          sources: [],
-          captchaActive: captchaValid,
-          socks5: loggedIn ? socks5Info : null,
-        };
-        if (status === 'logout') {
-          const current = await readDingTalk({ refresh: false });
-          result.image = current.image || null;
-          result.frames = current.frames || [];
-          result.sources = current.sources || [];
-        }
-        return send(200, result);
-      }
 
       if (isRefresh) {
         activeCaptcha = null;
+        const savedRecord = credentialStore.load();
+        syncReconnectWithStatus(status, savedRecord);
         const loggedIn = isLoggedIn(status);
         const result = {
           status,
@@ -699,6 +1414,8 @@ function createServer(options) {
           sources: [],
           captchaActive: false,
           socks5: loggedIn ? socks5Info : null,
+          savedConfig: toPublicConfigSummary(savedRecord),
+          reconnect: getReconnectSnapshot(savedRecord),
         };
         if (status === 'logout') {
           const current = await readDingTalk({ refresh: true });
@@ -712,6 +1429,7 @@ function createServer(options) {
       if (isCaptcha) {
         if (status !== 'logout') {
           const loggedIn = isLoggedIn(status);
+          const savedRecord = credentialStore.load();
           return send(409, {
             error: '客户端当前状态为 ' + status + '，无需再次登录',
             status,
@@ -719,6 +1437,8 @@ function createServer(options) {
             restarting: false,
             instanceId,
             socks5: loggedIn ? socks5Info : null,
+            savedConfig: toPublicConfigSummary(savedRecord),
+            reconnect: getReconnectSnapshot(savedRecord),
           });
         }
         const captcha = await fetchCaptcha();
@@ -757,7 +1477,8 @@ function createServer(options) {
         } catch (bodyError) {
           return send(bodyError.status || 400, { error: bodyError.error || '请求体无效' });
         }
-        const checked = validatePasswordLogin(payload, activeCaptcha);
+        const savedBefore = credentialStore.load();
+        const checked = validatePasswordLogin(payload, activeCaptcha, { savedCredentials: savedBefore });
         if (!checked.ok) {
           return send(checked.status, { ok: false, error: checked.error });
         }
@@ -770,8 +1491,10 @@ function createServer(options) {
         const authResult = await submitPassword({
           account: checked.account,
           username: checked.username,
+          domain: checked.domain,
           password: checked.password,
           answer: checked.answer,
+          rememberPwd: Boolean(checked.saveCredentials || checked.useSavedCredentials),
           master: currentCaptcha.master,
           contents: currentCaptcha.contents,
         });
@@ -779,6 +1502,21 @@ function createServer(options) {
         const safeMessage = sanitizeMessage(authResult && authResult.message, secrets);
         const nextStatus = getLoginStatus();
         if (authResult && authResult.code === 0) {
+          let latestRecord = savedBefore;
+          if (checked.saveCredentials) {
+            try {
+              latestRecord = credentialStore.save({
+                username: checked.username,
+                domain: checked.domain,
+                password: checked.password,
+                autoReconnect: checked.autoReconnect,
+              });
+            } catch (saveError) {
+              console.error('[aTrust Web] Failed to persist credentials after login:', sanitizeMessage(saveError && saveError.message, secrets));
+            }
+          }
+          resetReconnectPause({ clearError: true, record: latestRecord });
+          syncReconnectWithStatus(nextStatus, latestRecord);
           const loggedIn = isLoggedIn(nextStatus);
           return send(200, {
             ok: true,
@@ -788,6 +1526,8 @@ function createServer(options) {
             restarting: false,
             instanceId,
             socks5: loggedIn ? socks5Info : null,
+            savedConfig: toPublicConfigSummary(latestRecord),
+            reconnect: getReconnectSnapshot(latestRecord),
             message: safeMessage || '密码与验证码校验成功',
             nextService: authResult.nextService || null,
           });
@@ -802,7 +1542,9 @@ function createServer(options) {
         });
       }
     } catch (error) {
-      console.error('[aTrust Web]', error && error.message ? sanitizeMessage(error.message) : (error && error.name ? error.name : 'Error'));
+      const savedForRedact = credentialStore.load();
+      const secrets = savedForRedact ? [savedForRedact.password, savedForRedact.username, savedForRedact.account] : [];
+      console.error('[aTrust Web]', error && error.message ? sanitizeMessage(error.message, secrets) : (error && error.name ? error.name : 'Error'));
       send(502, { error: '官方 aTrust 客户端交互失败，请重试或检查客户端日志' });
     } finally {
       busy = false;
@@ -810,7 +1552,11 @@ function createServer(options) {
   });
   server.requestTimeout = 25000;
   server.on('error', error => console.error('[aTrust Web]', error.message));
-  server.on('close', clearTimers);
+  server.on('close', () => {
+    closed = true;
+    clearTimers();
+  });
+  server.triggerReconnectCheck = () => runReconnectAttempt({ manual: false });
   return server;
 }
 
@@ -819,8 +1565,91 @@ function start(electron, appConfig, mainWindow) {
   const publicPorts = LISTEN_PORT === LOOPBACK_PORT
     ? DEFAULT_PUBLIC_PORTS
     : Array.from(new Set(DEFAULT_PUBLIC_PORTS.concat([LISTEN_PORT])));
+
+  const findForm = async () => {
+    let form = await findPasswordForm(electron, true);
+    const hasLocalLogin = electron.webContents.getAllWebContents().some(contents => {
+      if (contents.isDestroyed()) return false;
+      return isLoginPageUrl(contents.getURL() || 'about:blank');
+    });
+    if (!form && hasLocalLogin) {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await delay(400);
+        form = await findPasswordForm(electron, attempt === 2);
+        if (form) break;
+      }
+    }
+    return form;
+  };
+
+  const reloadForm = async () => {
+    mainWindow.closeMainWindow();
+    mainWindow.showLoginPagePreCheck('https://vpn.hziee.edu.cn', false, false, true);
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      await delay(500);
+      if (isLoggedIn(appConfig.getLoginStatus())) {
+        return { alreadyOnline: true };
+      }
+      const form = await findPasswordForm(electron, attempt >= 2);
+      if (form) return form;
+    }
+    return null;
+  };
+
+  const submitPassword = async ({ account, username, password, answer = null, rememberPwd = false, master, contents }) => {
+    if (!contents || contents.isDestroyed()) {
+      throw new Error('官方登录窗口已失效');
+    }
+    const payload = { account, username, password, answer, rememberPwd: Boolean(rememberPwd), master };
+    return contents.executeJavaScript(`(async () => {
+      const input = ${JSON.stringify(payload)};
+      const clean = value => {
+        if (typeof value !== 'string') return '';
+        return value
+          .split(input.password).join('[redacted]')
+          .split(input.account).join('[redacted]')
+          .split(input.username).join('[redacted]')
+          .slice(0, 350);
+      };
+      try {
+        const moduleUrl = (input.master.includes('://') || input.master.startsWith('./'))
+          ? input.master
+          : './assets/' + input.master;
+        const mod = await import(moduleUrl);
+        const authInput = {
+          username: input.account,
+          password: input.password,
+          rememberPwd: input.rememberPwd ? '1' : '0',
+        };
+        if (input.answer) {
+          authInput.graphCheckCode = JSON.stringify(input.answer);
+        }
+        const res = await mod.a(authInput);
+        return {
+          status: 'auth-returned',
+          code: res && res.code,
+          nextService: res && res.nextService,
+          message: clean(res && res.message),
+        };
+      } catch (error) {
+        return {
+          status: 'auth-error',
+          code: error && error.code,
+          type: error && error.name,
+          message: clean(error && error.message),
+          graphCheckCodeEnable: error && error.data && error.data.graphCheckCodeEnable,
+          nextService: error && error.data && error.data.nextService,
+        };
+      }
+    })()`);
+  };
+
   const server = createServer({
     publicPorts,
+    configPath: CONFIG_PATH,
+    autoReconnectEnabled: AUTO_RECONNECT_ENABLED,
+    reconnectIntervalMs: RECONNECT_INTERVAL_MS,
+    reconnectInitialDelayMs: 5000,
     getLoginStatus: () => appConfig.getLoginStatus(),
     readDingTalk: async ({ refresh }) => {
       const result = { image: null, frames: [], sources: [] };
@@ -853,85 +1682,79 @@ function start(electron, appConfig, mainWindow) {
     },
     fetchCaptcha: async () => {
       selectUntil = 0;
-      const findForm = async () => {
-        let form = await findPasswordForm(electron, true);
-        const hasLocalLogin = electron.webContents.getAllWebContents().some(contents => {
-          if (contents.isDestroyed()) return false;
-          return isLoginPageUrl(contents.getURL() || 'about:blank');
-        });
-        if (!form && hasLocalLogin) {
-          for (let attempt = 0; attempt < 6; attempt += 1) {
-            await delay(400);
-            form = await findPasswordForm(electron, attempt === 2);
-            if (form) break;
-          }
-        }
-        return form;
-      };
-      const reloadForm = async () => {
-        mainWindow.closeMainWindow();
-        mainWindow.showLoginPagePreCheck('https://vpn.hziee.edu.cn', false, false, true);
-        for (let attempt = 0; attempt < 16; attempt += 1) {
-          await delay(500);
-          const form = await findPasswordForm(electron, attempt >= 2);
-          if (form) return form;
-        }
-        return null;
-      };
       return fetchCaptchaWithReload({
         findForm,
-        reloadForm,
+        reloadForm: async () => {
+          const loaded = await reloadForm();
+          return loaded && loaded.alreadyOnline ? null : loaded;
+        },
         readImage: (url, session) => readCaptchaImage(electron, url, session),
         decodeImage: bytes => electron.nativeImage.createFromBuffer(bytes),
       });
     },
-    submitPassword: async ({ account, username, password, answer, master, contents }) => {
-      if (!contents || contents.isDestroyed()) {
-        throw new Error('官方登录窗口已失效');
+    submitPassword,
+    autoReconnect: async ({ account, username, password, rememberPwd }) => {
+      selectUntil = 0;
+      if (isLoggedIn(appConfig.getLoginStatus())) {
+        return { status: 'already-online', code: 0, message: '官方客户端已在线' };
       }
-      const payload = { account, username, password, answer, master };
-      return contents.executeJavaScript(`(async () => {
-        const input = ${JSON.stringify(payload)};
-        const clean = value => {
-          if (typeof value !== 'string') return '';
-          return value
-            .split(input.password).join('[redacted]')
-            .split(input.account).join('[redacted]')
-            .split(input.username).join('[redacted]')
-            .slice(0, 350);
-        };
-        try {
-          const moduleUrl = (input.master.includes('://') || input.master.startsWith('./'))
-            ? input.master
-            : './assets/' + input.master;
-          const mod = await import(moduleUrl);
-          const res = await mod.a({
-            username: input.account,
-            password: input.password,
-            rememberPwd: '0',
-            graphCheckCode: JSON.stringify(input.answer),
-          });
-          return {
-            status: 'auth-returned',
-            code: res && res.code,
-            nextService: res && res.nextService,
-            message: clean(res && res.message),
-          };
-        } catch (error) {
-          return {
-            status: 'auth-error',
-            code: error && error.code,
-            type: error && error.name,
-            message: clean(error && error.message),
-            graphCheckCodeEnable: error && error.data && error.data.graphCheckCodeEnable,
-            nextService: error && error.data && error.data.nextService,
-          };
+      let form = await findForm();
+      let reloaded = false;
+      if (!form) {
+        const loaded = await reloadForm();
+        reloaded = true;
+        if (loaded && loaded.alreadyOnline) {
+          return { status: 'already-online', code: 0, message: '官方客户端已自动恢复在线' };
         }
-      })()`);
+        form = loaded;
+      }
+      if (!form) {
+        throw new Error('未找到官方客户端密码登录页面');
+      }
+      let authResult = await submitPassword({
+        account,
+        username,
+        password,
+        answer: null,
+        rememberPwd: Boolean(rememberPwd),
+        master: form.master,
+        contents: form.contents,
+      });
+      if (!reloaded && authResult && Number(authResult.code) === 75500002) {
+        const fresh = await reloadForm();
+        if (fresh && fresh.alreadyOnline) {
+          return { status: 'already-online', code: 0, message: '官方客户端已自动恢复在线' };
+        }
+        if (fresh) {
+          authResult = await submitPassword({
+            account,
+            username,
+            password,
+            answer: null,
+            rememberPwd: Boolean(rememberPwd),
+            master: fresh.master,
+            contents: fresh.contents,
+          });
+        }
+      }
+      if (authResult && authResult.code === 0) {
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          if (isLoggedIn(appConfig.getLoginStatus())) break;
+          await delay(500);
+        }
+      }
+      return authResult;
     },
   });
   server.listen(LISTEN_PORT, '127.0.0.1', () => {
-    console.log('[aTrust Web] Ready on container loopback port ' + LISTEN_PORT + ' (public ports: ' + publicPorts.join(',') + ', socks5: 127.0.0.1:' + SOCKS_PORT + ' no-auth local-only, stays online after login with container restart support)');
+    console.log(
+      '[aTrust Web] Ready on container loopback port ' + LISTEN_PORT
+      + ' (public ports: ' + publicPorts.join(',')
+      + ', socks5: 127.0.0.1:' + SOCKS_PORT + ' no-auth local-only'
+      + ', config: ' + CONFIG_PATH
+      + ', autoReconnect: ' + (AUTO_RECONNECT_ENABLED ? ('enabled/' + Math.round(RECONNECT_INTERVAL_MS / 1000) + 's') : 'disabled')
+      + ')'
+    );
   });
   electron.app.on('before-quit', () => server.close());
 }
@@ -945,10 +1768,19 @@ module.exports = {
   authorized,
   parseSocksPort,
   parseStartPid,
+  parseAutoReconnectEnabled,
+  parseReconnectIntervalMs,
+  resolveConfigPath,
   buildSocks5Info,
   defaultRestartContainer,
   qrData,
   sanitizeMessage,
+  normalizeAccount,
+  validatePassword,
+  maskUsername,
+  createCredentialStore,
+  createMemoryCredentialStore,
+  classifyAutoLoginResult,
   validatePasswordLogin,
   selectDingTalk,
   selectPassword,

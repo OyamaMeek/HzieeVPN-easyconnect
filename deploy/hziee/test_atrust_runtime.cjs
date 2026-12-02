@@ -272,18 +272,32 @@ test('render_danted_conf enforces no-auth and local-only client rules', t => {
   assert.match(conf2, /client block \{\s*from: 0\/0 to: 0\/0/);
 });
 
-test('compose.atrust.yaml binds SOCKS5 to loopback only and exposes ATRUST_SOCKS_PORT', () => {
+test('compose.atrust.yaml binds SOCKS5 to loopback only and exposes SOCKS5 and auto-reconnect config env vars', () => {
   const compose = fs.readFileSync(COMPOSE_ATRUST, 'utf8');
   assert.match(compose, /127\.0\.0\.1:\$\{ATRUST_SOCKS_PORT:-1080\}:1080/);
   assert.match(compose, /ATRUST_SOCKS_PORT=\$\{ATRUST_SOCKS_PORT:-1080\}/);
+  assert.match(compose, /ATRUST_CONFIG_PATH=\$\{ATRUST_CONFIG_PATH:-\/root\/\.atrust-web\/credentials\.json\}/);
+  assert.match(compose, /ATRUST_AUTO_RECONNECT=\$\{ATRUST_AUTO_RECONNECT:-1\}/);
+  assert.match(compose, /ATRUST_RECONNECT_INTERVAL=\$\{ATRUST_RECONNECT_INTERVAL:-15\}/);
   assert.doesNotMatch(compose, /SOCKS_USER|SOCKS_PASSWD/);
+
+  const examplePath = path.join(__dirname, 'atrust-credentials.example.json');
+  assert.equal(fs.existsSync(examplePath), true, 'expected atrust-credentials.example.json');
+  const parsedExample = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
+  assert.equal(parsedExample.username, '');
+  assert.equal(parsedExample.password, '');
+  assert.equal(parsedExample.domain, 'ShenLan');
+  assert.equal(parsedExample.autoReconnect, true);
 });
 
-test('Dockerfile.atrust configures minute keepalive to 10.130.10.75 and removes unrelated components', () => {
+test('Dockerfile.atrust configures minute keepalive to 10.130.10.75, auto-reconnect defaults, and removes unrelated components', () => {
   const dockerfile = fs.readFileSync(DOCKERFILE_ATRUST, 'utf8');
 
   for (const required of [
     'ATRUST_SOCKS_PORT=1080',
+    'ATRUST_CONFIG_PATH=/root/.atrust-web/credentials.json',
+    'ATRUST_AUTO_RECONNECT=1',
+    'ATRUST_RECONNECT_INTERVAL=15',
     'PING_ADDR=10.130.10.75',
     'PING_ADDR_URL=http://10.130.10.75/',
     'PING_INTERVAL=60',

@@ -6,7 +6,8 @@
 
 当前容器为 `hziee-vpn-atrust-1`，镜像为 `hagb/docker-atrust`，已检查的客户端资源版本为 2.5.16.20。`atrust_qr.cjs` 与 `atrust_qr.html` 在原 Electron 界面进程提供同一套登录网页，支持两种模式：
 
-- **密码登录**：服务端直接通过官方 Electron 会话抓取图形验证码图片并映射到网页，用户在网页输入账号密码、按顺序点选验证码后，由服务器官方客户端内原有 `master` 密码模块完成加密与认证提交；每个验证码 `challenge` 仅允许提交一次，错误返回会脱敏账号与密码。
+- **密码登录**：服务端直接通过官方 Electron 会话抓取图形验证码图片并映射到网页，用户在网页输入账号密码、按顺序点选验证码后，由服务器官方客户端内原有 `master` 密码模块完成加密与认证提交；每个验证码 `challenge` 仅允许提交一次，错误返回会脱敏账号与密码。支持将账号密码与自动重连开关持久化到本地配置文件（默认 `/root/.atrust-web/credentials.json`，权限 `0600`，宿主机对应数据卷下的 `.atrust-web/credentials.json`，可通过 `ATRUST_CONFIG_PATH` 修改，模板见 [`atrust-credentials.example.json`](atrust-credentials.example.json)）。
+- **断开自动重连**：后台按 `ATRUST_RECONNECT_INTERVAL`（默认 15 秒，可用 `ATRUST_AUTO_RECONNECT=0` 全局关闭）检测官方客户端状态；一旦断开即自动使用本地配置重连，临时错误按指数退避重试，若学校服务端要求图形验证码或返回凭据错误则自动暂停重试避免锁定账号，并在网页支持一键复用已保存凭据点选验证码重连。
 - **钉钉扫码**：服务端直接从官方 Electron 客户端钉钉登录框架提取二维码 PNG 并映射到网页，扫码回调、登录和 VPN 隧道均由服务器官方客户端处理，不在用户浏览器加载钉钉登录页。
 
 统一登录镜像直接监听高位端口 `58081`（可通过 `ATRUST_WEB_PORT`、`ATRUST_LISTEN_PORT`、`ATRUST_PUBLIC_PORTS` 调整）。接口保留 `Host` 白名单与同源 `Origin` 校验，免访问令牌直连访问 `http://<服务器IP>:58081/`；客户端完成认证进入 `online`/`login` 状态后，网页会显示本机 SOCKS5 开放端口（默认 `127.0.0.1:1080`，可通过 `ATRUST_SOCKS_PORT` 调整；容器内 `danted` 固定不设置账号密码且仅允许本地连接），且登录网页服务保持常驻运行、不自动关闭。会话过期、隧道异常或需要切换账号时，可直接在网页点击“重启容器重新登录”（调用 `POST /restart` 通知容器入口退出并由 Docker 自动重启拉起新实例）重新认证。

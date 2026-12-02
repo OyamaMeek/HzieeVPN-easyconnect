@@ -1,6 +1,7 @@
 .env
 deploy/hziee/data/
 deploy/hziee/headless.toml
+deploy/hziee/atrust-credentials.json
 deploy/hziee/headless-data/
 deploy/hziee/dingtalk-data/
 .agent/work/

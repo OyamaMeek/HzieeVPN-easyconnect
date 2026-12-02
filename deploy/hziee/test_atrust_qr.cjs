@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const {
@@ -12,10 +13,17 @@ const {
   authorized,
   parseSocksPort,
   parseStartPid,
+  parseAutoReconnectEnabled,
+  parseReconnectIntervalMs,
+  resolveConfigPath,
   buildSocks5Info,
   defaultRestartContainer,
   qrData,
   sanitizeMessage,
+  normalizeAccount,
+  maskUsername,
+  createCredentialStore,
+  classifyAutoLoginResult,
   validatePasswordLogin,
   selectDingTalk,
   selectPassword,
@@ -678,4 +686,467 @@ test('fetchCaptchaWithReload fails with sanitized hint if captcha stays invalid 
     /官方验证码返回内容不是有效图片.*75500002.*会话无效/,
   );
   assert.equal(reloadCalls, 1);
+});
+
+test('parses auto-reconnect env vars, normalizes accounts, and masks usernames', () => {
+  assert.equal(parseAutoReconnectEnabled(undefined), true);
+  assert.equal(parseAutoReconnectEnabled(''), true);
+  assert.equal(parseAutoReconnectEnabled('1'), true);
+  assert.equal(parseAutoReconnectEnabled('true'), true);
+  for (const off of ['0', 'false', 'FALSE', 'no', 'off']) {
+    assert.equal(parseAutoReconnectEnabled(off), false);
+  }
+
+  assert.equal(parseReconnectIntervalMs(undefined), 15000);
+  assert.equal(parseReconnectIntervalMs('30'), 30000);
+  assert.equal(parseReconnectIntervalMs('5'), 5000);
+  for (const invalid of ['0', '4', '3601', '-1', 'abc']) {
+    assert.equal(parseReconnectIntervalMs(invalid), 15000);
+  }
+
+  assert.equal(resolveConfigPath(undefined), '/root/.atrust-web/credentials.json');
+  assert.equal(resolveConfigPath(''), '/root/.atrust-web/credentials.json');
+  assert.equal(resolveConfigPath('/tmp/custom.json'), path.resolve('/tmp/custom.json'));
+
+  assert.deepEqual(normalizeAccount('20220101', ''), {
+    ok: true,
+    username: '20220101',
+    domain: 'ShenLan',
+    account: '20220101@ShenLan',
+  });
+  assert.deepEqual(normalizeAccount('20220101@Custom', 'Ignored'), {
+    ok: true,
+    username: '20220101',
+    domain: 'Custom',
+    account: '20220101@Custom',
+  });
+  assert.equal(normalizeAccount('', 'ShenLan').ok, false);
+  assert.equal(normalizeAccount('bad@bad domain!', '').ok, false);
+
+  assert.equal(maskUsername('ab'), '***');
+  assert.equal(maskUsername('abcd'), 'a***d');
+  assert.equal(maskUsername('abcdef'), 'ab***f');
+  assert.equal(maskUsername('20220101'), '20****01');
+  assert.equal(maskUsername(''), null);
+});
+
+test('createCredentialStore persists credentials atomically with 0600 permissions and never exposes password in summary', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-cred-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'nested', 'credentials.json');
+  const store = createCredentialStore(configPath);
+
+  assert.equal(store.load(), null);
+  assert.deepEqual(store.toPublicSummary(), {
+    configured: false,
+    usernameMasked: null,
+    domain: 'ShenLan',
+    hasPassword: false,
+    autoReconnect: false,
+    updatedAt: null,
+  });
+
+  const saved = store.save({
+    username: '20220101',
+    domain: 'ShenLan',
+    password: 'super-secret-password',
+    autoReconnect: true,
+  });
+  assert.equal(saved.account, '20220101@ShenLan');
+  assert.equal(saved.autoReconnect, true);
+
+  const fileStat = fs.statSync(configPath);
+  const dirStat = fs.statSync(path.dirname(configPath));
+  assert.equal(fileStat.mode & 0o777, 0o600);
+  assert.equal(dirStat.mode & 0o777, 0o700);
+
+  // Fresh store instance reads persisted file across restarts
+  const reloadedStore = createCredentialStore(configPath);
+  const loaded = reloadedStore.load();
+  assert.equal(loaded.username, '20220101');
+  assert.equal(loaded.domain, 'ShenLan');
+  assert.equal(loaded.account, '20220101@ShenLan');
+  assert.equal(loaded.password, 'super-secret-password');
+  assert.equal(loaded.autoReconnect, true);
+
+  const summary = reloadedStore.toPublicSummary();
+  assert.equal(summary.configured, true);
+  assert.equal(summary.usernameMasked, '20****01');
+  assert.equal(summary.domain, 'ShenLan');
+  assert.equal(summary.hasPassword, true);
+  assert.equal(summary.autoReconnect, true);
+  assert.equal('password' in summary, false);
+  assert.doesNotMatch(JSON.stringify(summary), /super-secret-password|20220101/);
+
+  // Malformed file is ignored safely
+  fs.writeFileSync(configPath, '{not-json', { mode: 0o600 });
+  assert.equal(reloadedStore.load(), null);
+
+  reloadedStore.clear();
+  assert.equal(fs.existsSync(configPath), false);
+  assert.doesNotThrow(() => reloadedStore.clear());
+});
+
+test('classifyAutoLoginResult distinguishes success, captcha_required, transient errors, and auth failures', () => {
+  assert.equal(classifyAutoLoginResult({ code: 0, message: 'Succeeded' }).outcome, 'success');
+  assert.equal(classifyAutoLoginResult({ code: 75500000, graphCheckCodeEnable: 1, message: 'The characters has expired' }).outcome, 'captcha_required');
+  assert.equal(classifyAutoLoginResult({ code: 123, graphCheckCodeEnable: '1' }).outcome, 'captcha_required');
+  assert.equal(classifyAutoLoginResult({ code: 75500002, message: '会话无效' }).outcome, 'transient');
+  assert.equal(classifyAutoLoginResult({ message: 'network timeout' }).outcome, 'transient');
+
+  const authErr = classifyAutoLoginResult(
+    { code: 75500001, message: 'Invalid password for alice@ShenLan with s3cr3t' },
+    ['s3cr3t', 'alice', 'alice@ShenLan'],
+  );
+  assert.equal(authErr.outcome, 'auth_failed');
+  assert.doesNotMatch(authErr.message, /s3cr3t|alice/);
+});
+
+test('config API saves/toggles/clears local credentials and password login supports saveCredentials and useSavedCredentials', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-web-cfg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'credentials.json');
+  let statusValue = 'logout';
+  const submitted = [];
+
+  const server = createServer({
+    publicPorts: [58081],
+    configPath,
+    getLoginStatus: () => statusValue,
+    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
+    fetchCaptcha: async () => ({
+      image: ONE_PIXEL_PNG,
+      width: 272,
+      height: 192,
+      master: 'master.c998f688.js',
+      contents: { isDestroyed: () => false },
+    }),
+    submitPassword: async params => {
+      submitted.push(params);
+      statusValue = 'online';
+      return { status: 'auth-returned', code: 0, message: 'Succeeded' };
+    },
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const headers = {
+    Host: '203.0.113.10:58081',
+    Origin: 'http://203.0.113.10:58081',
+  };
+
+  try {
+    // Reject cross-origin config write
+    const denied = await httpRequest(port, 'POST', '/config', {
+      Host: '203.0.113.10:58081',
+      Origin: 'http://evil.test',
+      'Content-Type': 'application/json',
+    }, JSON.stringify({ username: '20220101', password: 'demo-password' }));
+    assert.equal(denied.status, 403);
+
+    // Login with saveCredentials=true persists credentials on disk
+    const cap1 = JSON.parse((await httpRequest(port, 'POST', '/password/captcha', headers)).body);
+    const loginRes = await httpRequest(port, 'POST', '/password/login', { ...headers, 'Content-Type': 'application/json' }, JSON.stringify({
+      username: '20220101',
+      domain: 'ShenLan',
+      password: 'saved-secret-password',
+      saveCredentials: true,
+      autoReconnect: true,
+      challenge: cap1.challenge,
+      width: 272,
+      height: 192,
+      coordinates: [[15, 25]],
+    }));
+    assert.equal(loginRes.status, 200);
+    const loginBody = JSON.parse(loginRes.body);
+    assert.equal(loginBody.ok, true);
+    assert.equal(loginBody.savedConfig.configured, true);
+    assert.equal(loginBody.savedConfig.usernameMasked, '20****01');
+    assert.equal(loginBody.savedConfig.autoReconnect, true);
+    assert.doesNotMatch(loginRes.body, /saved-secret-password|20220101/);
+    assert.equal(submitted[0].rememberPwd, true);
+    assert.equal(fs.existsSync(configPath), true);
+    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+
+    // Toggle autoReconnect via POST /config without resending password
+    const toggleRes = await httpRequest(port, 'POST', '/config', { ...headers, 'Content-Type': 'application/json' }, JSON.stringify({
+      autoReconnect: false,
+    }));
+    assert.equal(toggleRes.status, 200);
+    const toggleBody = JSON.parse(toggleRes.body);
+    assert.equal(toggleBody.savedConfig.configured, true);
+    assert.equal(toggleBody.savedConfig.autoReconnect, false);
+    assert.doesNotMatch(toggleRes.body, /saved-secret-password/);
+
+    // Drop session and re-login with captcha using useSavedCredentials=true (no username/password sent)
+    statusValue = 'logout';
+    const cap2 = JSON.parse((await httpRequest(port, 'POST', '/password/captcha', headers)).body);
+    const savedLoginRes = await httpRequest(port, 'POST', '/password/login', { ...headers, 'Content-Type': 'application/json' }, JSON.stringify({
+      useSavedCredentials: true,
+      challenge: cap2.challenge,
+      width: 272,
+      height: 192,
+      coordinates: [[30, 40]],
+    }));
+    assert.equal(savedLoginRes.status, 200);
+    assert.equal(submitted.length, 2);
+    assert.equal(submitted[1].account, '20220101@ShenLan');
+    assert.equal(submitted[1].password, 'saved-secret-password');
+    assert.equal(submitted[1].rememberPwd, true);
+
+    // GET /config never exposes password
+    const getCfg = await httpRequest(port, 'GET', '/config', headers);
+    assert.equal(getCfg.status, 200);
+    assert.doesNotMatch(getCfg.body, /saved-secret-password|20220101/);
+
+    // DELETE /config removes persisted file
+    const delCfg = await httpRequest(port, 'DELETE', '/config', headers);
+    assert.equal(delCfg.status, 200);
+    assert.equal(JSON.parse(delCfg.body).savedConfig.configured, false);
+    assert.equal(fs.existsSync(configPath), false);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('auto-reconnect detects disconnect, reconnects using local config, and recovers online status', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-auto-rc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'credentials.json');
+  createCredentialStore(configPath).save({
+    username: '20220101',
+    domain: 'ShenLan',
+    password: 'auto-rc-password',
+    autoReconnect: true,
+  });
+
+  let statusValue = 'online';
+  const attempts = [];
+  let resolveReconnected = null;
+  const reconnectedPromise = new Promise(resolve => { resolveReconnected = resolve; });
+
+  const server = createServer({
+    publicPorts: [58081],
+    configPath,
+    reconnectIntervalMs: 30,
+    reconnectMaxBackoffMs: 120,
+    getLoginStatus: () => statusValue,
+    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
+    fetchCaptcha: async () => { throw new Error('unused'); },
+    submitPassword: async () => { throw new Error('unused'); },
+    autoReconnect: async params => {
+      attempts.push(params);
+      statusValue = 'online';
+      resolveReconnected();
+      return { status: 'auth-returned', code: 0, message: 'Succeeded' };
+    },
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const headers = { Host: '203.0.113.10:58081', Origin: 'http://203.0.113.10:58081' };
+
+  try {
+    // While online, monitor does not reconnect
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(attempts.length, 0);
+
+    // Simulate VPN disconnect
+    statusValue = 'logout';
+    await Promise.race([
+      reconnectedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('expected automatic reconnect on disconnect')), 1500)),
+    ]);
+
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].account, '20220101@ShenLan');
+    assert.equal(attempts[0].password, 'auto-rc-password');
+    assert.equal(attempts[0].rememberPwd, true);
+
+    const st = JSON.parse((await httpRequest(port, 'GET', '/status?mode=password', headers)).body);
+    assert.equal(st.status, 'online');
+    assert.equal(st.loggedIn, true);
+    assert.equal(st.reconnect.enabled, true);
+    assert.equal(st.reconnect.state, 'idle');
+    assert.equal(st.reconnect.reconnectCount, 1);
+    assert.equal(st.reconnect.lastError, null);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('auto-reconnect pauses on captcha_required or auth_failed without looping and resumes on config update or manual login', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-rc-pause-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'credentials.json');
+  const store = createCredentialStore(configPath);
+  store.save({
+    username: '20220101',
+    domain: 'ShenLan',
+    password: 'old-password',
+    autoReconnect: true,
+  });
+
+  let statusValue = 'logout';
+  let modeBehavior = 'captcha';
+  let attemptCount = 0;
+
+  const server = createServer({
+    publicPorts: [58081],
+    configPath,
+    reconnectIntervalMs: 25,
+    reconnectMaxBackoffMs: 100,
+    getLoginStatus: () => statusValue,
+    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
+    fetchCaptcha: async () => { throw new Error('unused'); },
+    submitPassword: async () => { throw new Error('unused'); },
+    autoReconnect: async ({ password }) => {
+      attemptCount += 1;
+      if (modeBehavior === 'captcha') {
+        return { status: 'auth-error', code: 75500000, graphCheckCodeEnable: 1, message: 'The characters has expired' };
+      }
+      if (modeBehavior === 'auth_failed') {
+        return { status: 'auth-error', code: 75500001, message: `Wrong password ${password}` };
+      }
+      statusValue = 'online';
+      return { status: 'auth-returned', code: 0, message: 'Succeeded' };
+    },
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const headers = { Host: '203.0.113.10:58081', Origin: 'http://203.0.113.10:58081' };
+
+  try {
+    // 1. Wait for first attempt -> captcha_required, then ensure it does NOT keep retrying
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(attemptCount, 1);
+    const st1 = JSON.parse((await httpRequest(port, 'GET', '/status?mode=password', headers)).body);
+    assert.equal(st1.reconnect.state, 'captcha_required');
+
+    // Manual POST /reconnect reports 409 + captchaRequired: true
+    const manualCaptcha = await httpRequest(port, 'POST', '/reconnect', headers);
+    assert.equal(manualCaptcha.status, 409);
+    assert.equal(JSON.parse(manualCaptcha.body).captchaRequired, true);
+    assert.equal(attemptCount, 2);
+
+    // 2. User completes login manually -> status goes online -> re-arms auto-reconnect
+    statusValue = 'online';
+    const stOnline = JSON.parse((await httpRequest(port, 'GET', '/status?mode=password', headers)).body);
+    assert.equal(stOnline.reconnect.state, 'idle');
+
+    // 3. Disconnect again with auth_failed -> pauses once and redacts password
+    modeBehavior = 'auth_failed';
+    statusValue = 'logout';
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(attemptCount, 3);
+    const stAuthErr = JSON.parse((await httpRequest(port, 'GET', '/status?mode=password', headers)).body);
+    assert.equal(stAuthErr.reconnect.state, 'auth_failed');
+    assert.doesNotMatch(stAuthErr.reconnect.lastError || '', /old-password/);
+
+    // 4. Updating config via POST /config clears auth_failed pause and immediately reconnects
+    modeBehavior = 'succeed';
+    const updateRes = await httpRequest(port, 'POST', '/config', { ...headers, 'Content-Type': 'application/json' }, JSON.stringify({
+      username: '20220101',
+      domain: 'ShenLan',
+      password: 'new-valid-password',
+      autoReconnect: true,
+    }));
+    assert.equal(updateRes.status, 200);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(statusValue, 'online');
+    assert.equal(attemptCount, 4);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('auto-reconnect retries transient errors and keeps GET /status responsive while reconnecting', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atrust-rc-transient-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'credentials.json');
+  createCredentialStore(configPath).save({
+    username: '20220101',
+    domain: 'ShenLan',
+    password: 'transient-password',
+    autoReconnect: true,
+  });
+
+  let statusValue = 'logout';
+  let calls = 0;
+  let releaseFirstCall = null;
+  let firstCallEnteredResolve = null;
+  const firstCallEntered = new Promise(resolve => { firstCallEnteredResolve = resolve; });
+  const holdFirstCall = new Promise(resolve => { releaseFirstCall = resolve; });
+  let secondCallDoneResolve = null;
+  const secondCallDone = new Promise(resolve => { secondCallDoneResolve = resolve; });
+
+  const server = createServer({
+    publicPorts: [58081],
+    configPath,
+    reconnectIntervalMs: 25,
+    reconnectMaxBackoffMs: 60,
+    getLoginStatus: () => statusValue,
+    readDingTalk: async () => ({ image: null, frames: [], sources: [] }),
+    fetchCaptcha: async () => { throw new Error('unused'); },
+    submitPassword: async () => { throw new Error('unused'); },
+    autoReconnect: async () => {
+      calls += 1;
+      if (calls === 1) {
+        firstCallEnteredResolve();
+        await holdFirstCall;
+        throw new Error('temporary network timeout');
+      }
+      statusValue = 'online';
+      secondCallDoneResolve();
+      return { status: 'auth-returned', code: 0, message: 'Succeeded' };
+    },
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const headers = { Host: '203.0.113.10:58081', Origin: 'http://203.0.113.10:58081' };
+
+  try {
+    await Promise.race([
+      firstCallEntered,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('expected first reconnect attempt')), 1000)),
+    ]);
+
+    // While auto-reconnect is in-flight, GET /status still returns 200 with state=reconnecting
+    const statusWhile = await httpRequest(port, 'GET', '/status?mode=password', headers);
+    assert.equal(statusWhile.status, 200);
+    assert.equal(JSON.parse(statusWhile.body).reconnect.state, 'reconnecting');
+
+    releaseFirstCall();
+    await Promise.race([
+      secondCallDone,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('expected transient retry to succeed')), 1500)),
+    ]);
+
+    assert.equal(statusValue, 'online');
+    assert.equal(calls, 2);
+  } finally {
+    releaseFirstCall();
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('atrust_qr.html exposes local credential persistence and auto-reconnect controls', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'atrust_qr.html'), 'utf8');
+  for (const pattern of [
+    /id="reconnectBanner"/,
+    /id="useSavedCreds"/,
+    /id="saveCredsOnLogin"/,
+    /id="autoReconnectToggle"/,
+    /id="saveConfigBtn"/,
+    /id="reconnectNowBtn"/,
+    /id="clearConfigBtn"/,
+    /\/config/,
+    /\/reconnect/,
+    /useSavedCredentials/,
+    /saveCredentials/,
+  ]) {
+    assert.match(html, pattern);
+  }
 });
