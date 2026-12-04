@@ -752,7 +752,7 @@
 ## [2026-12-04 09:42] 核验 aTrust 保存密码与自动重连
 
 - **需求/问题描述**：
-  > 在首次账号密码登录时保存密码，VPN 断开后自动重连，并处理学校的人机验证。
+  > 在首次账号密码登录时保存密码，VPN 断开后自动重连，并调用 DeepSeek 点选学校的人机验证。
 
 - **实际实现的功能与改动**：
   - 本地分支快进到远端已有功能提交。首次密码认证成功后可保存密码，断开后后台尝试重连。学校要求图形验证码时停止后台尝试，由本人通过登录页继续认证。
@@ -762,6 +762,6 @@
 - **涉及文件**：
   - `deploy/hziee/README.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：功能提交为 `53c4f03 feat: persist aTrust credentials locally and auto-reconnect on disconnect`。本次核验记录待提交。
+- **Git 提交**：功能提交为 `53c4f03 feat: persist aTrust credentials locally and auto-reconnect on disconnect`，核验记录为 `934eb99 docs: record aTrust reconnect verification`。
 
 ---
