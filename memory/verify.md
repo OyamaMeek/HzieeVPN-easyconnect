@@ -1,5 +1,11 @@
 # 当前验证标准
 
+## aTrust 保存密码与自动重连（2026-12-04）
+
+- 本地 Node.js 38 项及 Python 12 项测试通过。Node.js 套件覆盖 `0600` 凭据文件、保存和复用的 HTTP 接口、断开重试，以及学校要求图形验证码时暂停后台尝试。
+- GitHub Actions `46807075859` 的 `test`、`image`、`atrust-image` 成功，包括 Go 测试、Compose 校验和镜像冒烟测试。GHCR 的 `atrust-latest` 和 `53c4f03` 对应的固定标签均返回摘要 `sha256:c2abcead6b4b11c02358ec941f5f1ccc3a7f88f7499da606b86a117d82b3ce37`。
+- 本轮未在上海服务器实测首次保存、真实学校认证或断线恢复。
+
 ## Shanghai-Aliyun aTrust 更新（2026-11-30）
 
 - GitHub Actions `46351136779` 的 `test`、`image`、`atrust-image` 和两项镜像冒烟测试均通过。本地 Node.js 30/30、Python 12/12 通过。

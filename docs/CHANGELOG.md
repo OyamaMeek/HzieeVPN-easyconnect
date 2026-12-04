@@ -748,3 +748,20 @@
 - **Git 提交**：`3c992aa docs: record Shanghai public login access`，已推送至 `origin/master`。
 
 ---
+
+## [2026-12-04 09:42] 核验 aTrust 保存密码与自动重连
+
+- **需求/问题描述**：
+  > 在首次账号密码登录时保存密码，VPN 断开后自动重连，并处理学校的人机验证。
+
+- **实际实现的功能与改动**：
+  - 本地分支快进到远端已有功能提交。首次密码认证成功后可保存密码，断开后后台尝试重连。学校要求图形验证码时停止后台尝试，由本人通过登录页继续认证。
+  - 补充首次登录步骤和保存凭据前的访问限制说明。上海服务器未部署新镜像。
+  - 本地 Node.js 38 项与 Python 12 项测试通过。GitHub Actions `46807075859` 测试和镜像冒烟检查通过，GHCR 固定版本标签与 `atrust-latest` 摘要一致。
+
+- **涉及文件**：
+  - `deploy/hziee/README.md`、`memory/progress.md`、`memory/verify.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：功能提交为 `53c4f03 feat: persist aTrust credentials locally and auto-reconnect on disconnect`。本次核验记录待提交。
+
+---
