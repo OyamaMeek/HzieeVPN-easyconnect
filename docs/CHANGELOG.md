@@ -780,6 +780,6 @@
   - 服务器 `/opt/hziee-vpn/compose.override.yaml`、`/www/server/panel/vhost/nginx/hziee-vpn-http.conf`
   - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：待提交。
+- **Git 提交**：`e934838 docs: record Shanghai aTrust HTTP deployment`，已推送至 `origin/master`。
 
 ---
