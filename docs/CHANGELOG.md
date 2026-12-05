@@ -783,3 +783,20 @@
 - **Git 提交**：`e934838 docs: record Shanghai aTrust HTTP deployment`，已推送至 `origin/master`。
 
 ---
+
+## [2026-12-05 16:33] 上海公网入口直接访问
+
+- **需求/问题描述**：
+  > 移除公网入口额外加的登录。
+
+- **实际实现的功能与改动**：
+  - 公网 HTTP `58081` 直接转发至学校 aTrust 登录页。移除 Nginx Basic 认证并清理该入口专用凭据。
+  - Nginx 校验和平滑重载通过，容器持续运行。公网访问 `/` 和 `/status` 均返回 `200`，登录页无认证挑战响应头。
+
+- **涉及文件**：
+  - 服务器 `/www/server/panel/vhost/nginx/hziee-vpn-http.conf`
+  - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：待提交。
+
+---

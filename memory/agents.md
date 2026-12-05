@@ -5,7 +5,7 @@
 - GitHub 仓库：OyamaMeek/HzieeVPN-easyconnect，仓库 ID 1464974211。
 - 项目包含从 ZJU-Connect 克隆的 Go 客户端源码、学校密码登录配置及验证码网页；镜像由本仓库 GitHub Actions 编译并发布至 GHCR。
 - 当前试部署目标：Termius 中的 Shanghai-Aliyun，Debian 13 amd64；此前部署保留在 HK-AK（用户所说的 hi-Al）。真实地址仅保留在用户本地连接配置中。
-- Shanghai-Aliyun 在 `/opt/hziee-vpn` 通过 `docker compose` 加载 `compose.yaml` 和 `compose.override.yaml`，运行 `53c4f03` 固定摘要 `sha256:c2abcead6b4b11c02358ec941f5f1ccc3a7f88f7499da606b86a117d82b3ce37`。`hziee-vpn-atrust-1` 继续挂载 `/opt/hziee-vpn/data:/root`，回环端口为 `1080`、`8888`、`58082`。公网 HTTP `58081` 由 Nginx 验证独立访问凭据后转发至 `127.0.0.1:58082`。生产入口配置在 `/www/server/panel/vhost/nginx/hziee-vpn-http.conf`。
+- Shanghai-Aliyun 在 `/opt/hziee-vpn` 通过 `docker compose` 加载 `compose.yaml` 和 `compose.override.yaml`，运行 `53c4f03` 固定摘要 `sha256:c2abcead6b4b11c02358ec941f5f1ccc3a7f88f7499da606b86a117d82b3ce37`。`hziee-vpn-atrust-1` 继续挂载 `/opt/hziee-vpn/data:/root`，回环端口为 `1080`、`8888`、`58082`。Nginx 将公网 HTTP `58081` 直接转发至 `127.0.0.1:58082`，生产入口配置在 `/www/server/panel/vhost/nginx/hziee-vpn-http.conf`。
 - 用户明确要求代理点选验证码；最终在出图约 24 秒后提交，官方模块返回 code=0、Succeeded。原二维码包装入口已恢复，远程两份与本机两份临时凭据均已删除，一次性运行模块已清理；保留当前在线进程及会话，没有重启。原 TOML 与客户端数据保留。用户已批准 Termius 截图检查，窗口可通过系统 Window 菜单 Zoom 恢复显示。
 - 远程操作：用户指定 Termius，通过 cua_repl 操作现有终端；Termalin 因账户限制不可用。
 - 登录：学校入口 https://vpn.hziee.edu.cn 使用 aTrust；现有服务器通过钉钉扫码登录，用户已确认另有门户直接密码账号。
