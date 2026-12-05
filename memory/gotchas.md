@@ -1,6 +1,7 @@
 # 注意事项
 
 - 用户确认上海 aTrust 登录页 `58081/TCP` 允许所有 IPv4 来源。后续部署应保留这一公网绑定及两个代理端口的回环绑定，除非用户明确修改访问范围。
+- 上海用户选择使用 HTTP。对外由 Nginx 统一认证，Docker 登录页只发布至 `127.0.0.1:58082`。更新时在 `/opt/hziee-vpn` 运行 `docker compose`，使其同时加载 `compose.yaml` 与 `compose.override.yaml`。
 - 用户指定使用官方 aTrust 客户端；二维码网页只承载该客户端的登录二维码，认证结果和会话必须回到该客户端。不能用学校门户网页认证或 ZJU-Connect 的 aTrust 协议支持替代官方客户端。
 - 第三方扫码页必须核对成功消息的 targetOrigin；钉钉新版页面将目标限定为学校回调域名，不能仅凭二维码在 localhost 加载就认为认证回调可用。
 

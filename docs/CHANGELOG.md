@@ -765,3 +765,21 @@
 - **Git 提交**：功能提交为 `53c4f03 feat: persist aTrust credentials locally and auto-reconnect on disconnect`，核验记录为 `934eb99 docs: record aTrust reconnect verification`。
 
 ---
+
+## [2026-12-05 16:10] 上海 aTrust 公网 HTTP 部署
+
+- **需求/问题描述**：
+  > 部署到上海阿里云，保留可从公网访问的 HTTP 登录入口。
+
+- **实际实现的功能与改动**：
+  - 将上海 aTrust 更新到已发布的 `53c4f03`，继续使用现有数据卷和回环代理端口。
+  - 公网 `58081/TCP` 由 Nginx 进行独立 Basic 认证，再转发至 `127.0.0.1:58082`。保留更新前的 Compose 副本。
+  - 容器冒烟、Compose 校验和 Nginx 重载通过。公网匿名访问 `/`、`/status`、`/config` 返回 `401`，后端端口公网未取得 HTTP 响应；服务器回环认证通过后返回 `200`。学校客户端状态为 `logout`，学校登录和校内代理未实测。
+
+- **涉及文件**：
+  - 服务器 `/opt/hziee-vpn/compose.override.yaml`、`/www/server/panel/vhost/nginx/hziee-vpn-http.conf`
+  - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
+
+- **Git 提交**：待提交。
+
+---
