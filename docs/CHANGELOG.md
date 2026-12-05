@@ -797,6 +797,6 @@
   - 服务器 `/www/server/panel/vhost/nginx/hziee-vpn-http.conf`
   - `memory/agents.md`、`memory/plan.md`、`memory/progress.md`、`memory/verify.md`、`memory/gotchas.md`、`docs/CHANGELOG.md`
 
-- **Git 提交**：待提交。
+- **Git 提交**：`4ca34fb docs: record direct Shanghai HTTP access`，已推送至 `origin/master`。
 
 ---
